@@ -746,6 +746,7 @@ Full description: `CONTEXT_contracts.md` §22.
 
 - Read-only and GET-only. Never write `Clin`, `ClinShipment`, `pod_complete`, or payment fields from `contracts/services/pod_vs_customer_pay.py` or its views.
 - Eligibility and section rules live only in `pod_vs_customer_pay.py` (`classify`, `clin_queryset`, `shipment_queryset`). Do not compute them in the template or view.
+- Closed / Canceled contracts are excluded in `_apply_status` (service, not just the dropdown) via `EXCLUDED_STATUS_DESCRIPTIONS`. Keep it an `.exclude()` on the description so no-status contracts stay eligible.
 - Do not use `compute_pod_status` / `pod_status` here: the report's CLIN rule (shipments + `pod_complete`, or no shipments + `pod_date`) is business-fixed and differs from the `partial` status. Shipment view ignores `Clin.pod_complete`.
 - Round Item Value to cents in Python (`ROUND_HALF_UP`) before comparing. Never move the underpaid comparison into SQL; SQLite compares decimals as floats. The SQL prefilter must stay a superset of qualifying rows.
 - Shipment labels only via `label_shipments` on each CLIN's full shipment list. Never label from the filtered eligible list.

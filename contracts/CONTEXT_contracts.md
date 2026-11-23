@@ -624,9 +624,10 @@ Finance's payment-chasing list: deliveries with proof of delivery where the cust
 
 **Files.** `contracts/services/pod_vs_customer_pay.py` (`PodPayFilters`, `classify`, `clin_queryset`, `shipment_queryset`, `compute_pod_pay_report`, `build_pod_pay_csv`), `contracts/forms.py` (`PodVsCustomerPayFilterForm`), `contracts/views/pod_vs_customer_pay_views.py`, `contracts/templates/contracts/pod_vs_customer_pay_report.html`, `contracts/tests/test_pod_vs_customer_pay.py`.
 
-**Parameters.** `view` = `clin` (default) or `shipment`; `status` = blank for All (includes contracts with no status) or a `ContractStatus` pk; `np_page` / `up_page` page the two sections independently (100 rows each). Unknown `view`/`status` is a form error on the page and HTTP 400 on the export. The page runs on first load with the defaults.
+**Parameters.** `view` accepts `clin` (default) or `shipment`. `status` accepts an eligible `ContractStatus` pk or a blank value for All, which includes contracts with no status. `np_page` and `up_page` page the two sections independently (100 rows each). The dropdown omits Closed and Canceled. Invalid `view` or `status` values, including either excluded status pk, produce a form error on the page and HTTP 400 on export. Direct service calls with either excluded pk return empty sections. The page runs on first load with the defaults.
 
 **Rules (business-fixed).**
+- Contracts with status **Closed** or **Canceled** (matched by `ContractStatus.description`, `EXCLUDED_STATUS_DESCRIPTIONS`) are excluded from both views, both sections, totals, and the CSV. Contracts with no status stay in.
 - Customer Pay = `wawf_payment`; NULL money counts as 0.00.
 - CLIN view: POD complete = (has shipments and `pod_complete`) or (no shipments and `pod_date` set). Money and POD date are the CLIN's own columns (rollups when it has shipments). Shipment count is a correlated `Count` subquery, never a join + GROUP BY.
 - Shipment view: POD complete = the shipment's own `pod_date` is set, regardless of `Clin.pod_complete`. Money is the shipment's own columns. Labels come from `label_shipments` over each CLIN's complete shipment list (fetched with one `clin_id__in=<subquery>` query), so they match the popup and Finance Audit.

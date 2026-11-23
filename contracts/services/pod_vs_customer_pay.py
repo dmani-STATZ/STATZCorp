@@ -1,6 +1,7 @@
 """POD vs Customer Pay report: delivered (POD complete) rows not paid in full.
 
 Read-only. Customer Pay is ``wawf_payment``; NULL money counts as 0.00.
+Contracts whose status is Closed or Canceled are excluded from both views.
 
 CLIN view
     A CLIN is POD complete when it has shipments and ``pod_complete`` is True,
@@ -55,17 +56,25 @@ PAGE_SIZE = 100
 CENT = decimal.Decimal("0.01")
 ZERO = decimal.Decimal("0.00")
 
+# Contracts in these statuses never appear in this report (rows, totals, CSV,
+# or the Status dropdown). Matched by canonical description, not pk.
+EXCLUDED_STATUS_DESCRIPTIONS = ("Closed", "Canceled")
+
 
 @dataclasses.dataclass(frozen=True)
 class PodPayFilters:
     view: str = VIEW_CLIN
-    status_id: int | None = None  # None means "All" (includes contracts with no status)
+    # None means "All": every eligible status, plus contracts with no status.
+    # Closed / Canceled are always excluded, even when their pk is passed here.
+    status_id: int | None = None
 
 
 def sorted_statuses() -> list:
-    """Every ContractStatus, sorted in Python (``description`` is a TextField;
-    never ORDER BY it on MSSQL)."""
-    statuses = list(ContractStatus.objects.all())
+    """Eligible ContractStatus rows (everything except Closed / Canceled),
+    sorted in Python (``description`` is a TextField; never ORDER BY it on MSSQL)."""
+    statuses = list(
+        ContractStatus.objects.exclude(description__in=EXCLUDED_STATUS_DESCRIPTIONS)
+    )
     statuses.sort(key=lambda s: ((s.description or "").strip().casefold(), s.pk))
     return statuses
 
@@ -124,6 +133,10 @@ def _shipment_count_subquery():
 
 
 def _apply_status(qs, filters: PodPayFilters, contract_path: str):
+    # Contracts with no status (or a status with no description) stay eligible.
+    qs = qs.exclude(
+        **{f"{contract_path}status__description__in": EXCLUDED_STATUS_DESCRIPTIONS}
+    )
     if filters.status_id is not None:
         qs = qs.filter(**{f"{contract_path}status_id": filters.status_id})
     return qs

@@ -43,6 +43,9 @@ class PodPayTestBase(TestCase):
         cls.buyer = Buyer.objects.create(description="DLA Aviation")
         cls.open_status = ContractStatus.objects.create(description="Open")
         cls.closed_status = ContractStatus.objects.create(description="Closed")
+        cls.canceled_status = ContractStatus.objects.create(description="Canceled")
+        cls.pending_status = ContractStatus.objects.create(description="Pending")
+        cls.blank_status = ContractStatus.objects.create(description=None)
         cls.supplier = Supplier.objects.create(name="Acme Parts")
         cls._seq = 0
 
@@ -200,20 +203,39 @@ class ClinViewTests(PodPayTestBase):
 
     def test_status_filter(self):
         open_clin = self.make_clin()
-        closed_clin = self.make_clin(status=self.closed_status)
+        pending_clin = self.make_clin(status=self.pending_status)
         no_status = self.make_clin(status=None)
+        blank_status = self.make_clin(status=self.blank_status)
+        self.make_clin(status=self.closed_status)
+        self.make_clin(status=self.canceled_status)
         self.assertCountEqual(
             self.section_pks(self.report(), SECTION_NOT_PAID),
-            [open_clin.pk, closed_clin.pk, no_status.pk],
-        )
-        self.assertEqual(
-            self.section_pks(self.report(status_id=self.closed_status.pk), SECTION_NOT_PAID),
-            [closed_clin.pk],
+            [open_clin.pk, pending_clin.pk, no_status.pk, blank_status.pk],
         )
         self.assertEqual(
             self.section_pks(self.report(status_id=self.open_status.pk), SECTION_NOT_PAID),
             [open_clin.pk],
         )
+        self.assertEqual(
+            self.section_pks(self.report(status_id=self.pending_status.pk), SECTION_NOT_PAID),
+            [pending_clin.pk],
+        )
+
+    def test_closed_and_canceled_excluded_from_both_sections(self):
+        kept_np = self.make_clin()
+        kept_up = self.make_clin(wawf_payment=Decimal("10.00"))
+        for status in (self.closed_status, self.canceled_status):
+            self.make_clin(status=status)
+            self.make_clin(status=status, wawf_payment=Decimal("10.00"))
+            shipped = self.make_clin(status=status, pod_complete=True, wawf_payment=Decimal("10.00"))
+            self.make_shipment(shipped)
+        report = self.report()
+        self.assertEqual(self.section_pks(report, SECTION_NOT_PAID), [kept_np.pk])
+        self.assertEqual(self.section_pks(report, SECTION_UNDERPAID), [kept_up.pk])
+        for status in (self.closed_status, self.canceled_status):
+            with self.subTest(status=status.description):
+                excluded = self.report(status_id=status.pk)
+                self.assertEqual(excluded["sections"], {SECTION_NOT_PAID: [], SECTION_UNDERPAID: []})
 
     def test_company_isolation(self):
         mine = self.make_clin()
@@ -265,18 +287,30 @@ class ShipmentViewTests(PodPayTestBase):
 
     def test_status_filter(self):
         open_ship = self.make_shipment(self.make_clin())
-        closed_ship = self.make_shipment(self.make_clin(status=self.closed_status))
         none_ship = self.make_shipment(self.make_clin(status=None))
+        pending_ship = self.make_shipment(self.make_clin(status=self.pending_status))
+        blank_ship = self.make_shipment(self.make_clin(status=self.blank_status))
+        underpaid_ship = self.make_shipment(self.make_clin(), wawf_payment=Decimal("10.00"))
+        self.make_shipment(self.make_clin(status=self.closed_status))
+        self.make_shipment(self.make_clin(status=self.canceled_status))
+        self.make_shipment(self.make_clin(status=self.closed_status), wawf_payment=Decimal("10.00"))
+        self.make_shipment(self.make_clin(status=self.canceled_status), wawf_payment=Decimal("10.00"))
+        report = self.report(view=VIEW_SHIPMENT)
         self.assertCountEqual(
-            self.section_pks(self.report(view=VIEW_SHIPMENT), SECTION_NOT_PAID),
-            [open_ship.pk, closed_ship.pk, none_ship.pk],
+            self.section_pks(report, SECTION_NOT_PAID),
+            [open_ship.pk, none_ship.pk, pending_ship.pk, blank_ship.pk],
         )
+        self.assertEqual(self.section_pks(report, SECTION_UNDERPAID), [underpaid_ship.pk])
         self.assertEqual(
             self.section_pks(
-                self.report(view=VIEW_SHIPMENT, status_id=self.closed_status.pk), SECTION_NOT_PAID
+                self.report(view=VIEW_SHIPMENT, status_id=self.pending_status.pk), SECTION_NOT_PAID
             ),
-            [closed_ship.pk],
+            [pending_ship.pk],
         )
+        for status in (self.closed_status, self.canceled_status):
+            with self.subTest(status=status.description):
+                excluded = self.report(view=VIEW_SHIPMENT, status_id=status.pk)
+                self.assertEqual(excluded["sections"], {SECTION_NOT_PAID: [], SECTION_UNDERPAID: []})
 
 
 class QueryCountTests(PodPayTestBase):
@@ -402,6 +436,74 @@ class PodPayViewTests(PodPayTestBase):
         self.assertContains(response, "invalid-feedback")
         export = self.client.get(reverse("contracts:pod_vs_customer_pay_export"), {"view": "bogus"})
         self.assertEqual(export.status_code, 400)
+
+    def test_closed_and_canceled_not_selectable(self):
+        response = self.client.get(reverse("contracts:pod_vs_customer_pay_report"))
+        choices = dict(response.context["form"].fields["status"].choices)
+        self.assertIn(str(self.open_status.pk), choices)
+        self.assertIn(str(self.pending_status.pk), choices)
+        self.assertNotIn(str(self.closed_status.pk), choices)
+        self.assertNotIn(str(self.canceled_status.pk), choices)
+        for status in (self.closed_status, self.canceled_status):
+            for view in (VIEW_CLIN, VIEW_SHIPMENT):
+                with self.subTest(status=status.description, view=view):
+                    params = {"view": view, "status": str(status.pk)}
+                    page = self.client.get(reverse("contracts:pod_vs_customer_pay_report"), params)
+                    self.assertEqual(page.status_code, 200)
+                    self.assertIsNone(page.context["report"])
+                    self.assertContains(page, "invalid-feedback")
+                    export = self.client.get(reverse("contracts:pod_vs_customer_pay_export"), params)
+                    self.assertEqual(export.status_code, 400)
+
+    def test_closed_and_canceled_excluded_from_page_and_csv(self):
+        kept = self.make_clin()
+        kept_up = self.make_clin(wawf_payment=Decimal("10.00"))
+        no_status = self.make_clin(status=None)
+        excluded = []
+        for status in (self.closed_status, self.canceled_status):
+            excluded.append(self.make_clin(status=status))
+            excluded.append(self.make_clin(status=status, wawf_payment=Decimal("10.00")))
+        kept_numbers = {c.contract.contract_number for c in (kept, kept_up, no_status)}
+        excluded_numbers = {c.contract.contract_number for c in excluded}
+
+        response = self.client.get(reverse("contracts:pod_vs_customer_pay_report"))
+        sections = {s["key"]: s for s in response.context["sections"]}
+        self.assertEqual(sections[SECTION_NOT_PAID]["total"], 2)
+        self.assertEqual(sections[SECTION_UNDERPAID]["total"], 1)
+        for number in excluded_numbers:
+            self.assertNotContains(response, number)
+
+        export = self.client.get(reverse("contracts:pod_vs_customer_pay_export"))
+        rows = list(csv.reader(io.StringIO(export.content.decode())))
+        numbers = {dict(zip(rows[0], r))["Contract #"] for r in rows[1:]}
+        self.assertEqual(numbers, kept_numbers)
+
+    def test_shipment_page_and_csv_exclude_closed_and_canceled(self):
+        kept = self.make_shipment(self.make_clin())
+        no_status = self.make_shipment(self.make_clin(status=None))
+        underpaid = self.make_shipment(self.make_clin(), wawf_payment=Decimal("10.00"))
+        for status in (self.closed_status, self.canceled_status):
+            self.make_shipment(self.make_clin(status=status))
+            self.make_shipment(self.make_clin(status=status), wawf_payment=Decimal("10.00"))
+
+        params = {"view": VIEW_SHIPMENT}
+        response = self.client.get(reverse("contracts:pod_vs_customer_pay_report"), params)
+        self.assertEqual(response.status_code, 200)
+        sections = {s["key"]: s for s in response.context["sections"]}
+        self.assertEqual(sections[SECTION_NOT_PAID]["total"], 2)
+        self.assertEqual(sections[SECTION_UNDERPAID]["total"], 1)
+
+        export = self.client.get(reverse("contracts:pod_vs_customer_pay_export"), params)
+        self.assertEqual(export.status_code, 200)
+        rows = csv.DictReader(io.StringIO(export.content.decode()))
+        self.assertCountEqual(
+            [(row["section"], row["Contract #"]) for row in rows],
+            [
+                (SECTION_NOT_PAID, kept.clin.contract.contract_number),
+                (SECTION_NOT_PAID, no_status.clin.contract.contract_number),
+                (SECTION_UNDERPAID, underpaid.clin.contract.contract_number),
+            ],
+        )
 
     def test_company_isolation_page_and_csv(self):
         self.make_clin(company=self.other_company)
