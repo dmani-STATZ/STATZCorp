@@ -1,7 +1,7 @@
 ---
 id: 2026-11-19-pod-vs-customer-pay
 title: New POD vs Customer Pay Report
-published: false
+published: true
 publish_date: 2026-11-19
 tags: [new, finance]
 critical: false

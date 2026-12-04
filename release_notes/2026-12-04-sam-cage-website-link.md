@@ -1,7 +1,7 @@
 ---
 id: 2026-12-04-sam-cage-website-link
 title: Fixed supplier website links on the SAM CAGE lookup page
-published: false
+published: true
 publish_date: 2026-12-04
 tags: [fixed, sales]
 critical: false
