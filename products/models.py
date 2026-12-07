@@ -104,3 +104,71 @@ class SupplierNSNCapability(models.Model):
 
     class Meta:
         db_table = 'supplier_nsn_capability'
+
+
+class FlisPackagingLoad(models.Model):
+    class Status(models.TextChoices):
+        RUNNING = 'RUNNING'
+        CURRENT = 'CURRENT'
+        SUPERSEDED = 'SUPERSEDED'
+        FAILED = 'FAILED'
+
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.RUNNING)
+    started_at = models.DateTimeField(default=timezone.now)
+    finished_at = models.DateTimeField(null=True)
+    run_by = models.CharField(max_length=150)
+    source_dir = models.CharField(max_length=255)
+    niins_wanted = models.PositiveIntegerField(default=0)
+    packaging_rows_kept = models.PositiveIntegerField(default=0)
+    freight_rows_kept = models.PositiveIntegerField(default=0)
+    rows_read = models.JSONField(default=dict)
+    error = models.TextField(blank=True)
+
+    class Meta:
+        db_table = 'products_flis_packaging_load'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['status'], condition=models.Q(status='CURRENT'), name='prod_flis_one_current',
+            ),
+        ]
+
+
+class FlisPackaging(models.Model):
+    load = models.ForeignKey(FlisPackagingLoad, on_delete=models.CASCADE, related_name='packaging')
+    niin = models.CharField(max_length=9)
+    pica_sica = models.CharField(max_length=1, blank=True)
+    unpkg_weight = models.DecimalField(max_digits=12, decimal_places=4, null=True)
+    unpkg_length = models.DecimalField(max_digits=12, decimal_places=4, null=True)
+    unpkg_width = models.DecimalField(max_digits=12, decimal_places=4, null=True)
+    unpkg_height = models.DecimalField(max_digits=12, decimal_places=4, null=True)
+    pack_weight = models.DecimalField(max_digits=12, decimal_places=4, null=True)
+    pack_length = models.DecimalField(max_digits=12, decimal_places=4, null=True)
+    pack_width = models.DecimalField(max_digits=12, decimal_places=4, null=True)
+    pack_height = models.DecimalField(max_digits=12, decimal_places=4, null=True)
+    pack_cube = models.DecimalField(max_digits=12, decimal_places=4, null=True)
+    codes = models.JSONField(default=dict)
+    unparsed = models.JSONField(default=dict)
+
+    class Meta:
+        db_table = 'products_flis_packaging'
+        constraints = [
+            models.UniqueConstraint(fields=['load', 'niin', 'pica_sica'], name='prod_flis_pack_key'),
+        ]
+        indexes = [models.Index(fields=['load', 'niin'], name='prod_flis_pack_niin')]
+
+
+class FlisFreight(models.Model):
+    load = models.ForeignKey(FlisPackagingLoad, on_delete=models.CASCADE, related_name='freight')
+    niin = models.CharField(max_length=9)
+    acty_cd = models.CharField(max_length=2, blank=True)
+    nmfc = models.CharField(max_length=10, blank=True)
+    nmfc_sub = models.CharField(max_length=5, blank=True)
+    nmf_desc = models.CharField(max_length=100, blank=True)
+    codes = models.JSONField(default=dict)
+
+    class Meta:
+        db_table = 'products_flis_freight'
+        constraints = [
+            models.UniqueConstraint(fields=['load', 'niin', 'acty_cd'], name='prod_flis_freight_key'),
+        ]
+        indexes = [models.Index(fields=['load', 'niin'], name='prod_flis_freight_niin')]

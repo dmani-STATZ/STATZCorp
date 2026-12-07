@@ -13,10 +13,11 @@
       <div class="modal-body small">
         <p>The <em>DLA catalog</em> rows on this page come from two free DLA files that change every month. Loading them takes about 15 minutes, mostly waiting. If anything goes wrong, nothing breaks: the page keeps using last month's data.</p>
 
-        <h6 class="mt-3">1. Download the two files</h6>
+        <h6 class="mt-3">1. Download the catalog files</h6>
         <ol>
           <li>Open the <a href="https://www.dla.mil/Information-Operations/FLIS-Data-Electronic-Reading-Room" target="statz_dla_flis">DLA FLIS Data Electronic Reading Room</a>.</li>
           <li>Download <strong>Reference.zip</strong> (the big one: part numbers, file <code>V_FLIS_PART.CSV</code> inside) and <strong>CAGE.zip</strong> (company names and addresses, file <code>P_CAGE.CSV</code> inside).</li>
+          <li>Download <strong>Freight_Packaging.zip</strong> for packaging and freight data on the NSN dossier.</li>
           <li>Leave them as zip files. Don't open or rename them.</li>
         </ol>
 
@@ -24,8 +25,9 @@
         <ol>
           <li>Azure Portal → the STATZ App Service → <strong>Advanced Tools</strong> → <strong>Go</strong>. Kudu opens in a new tab.</li>
           <li>Open the <strong>File Manager</strong> and go to <code>/home</code>. If there's no <code>flis</code> folder, create one. Open <code>/home/flis/</code>.</li>
-          <li>Drag <strong>Reference.zip</strong> and <strong>CAGE.zip</strong> into the folder. File Manager unzips them on its own. Wait until both finish; the Reference file is large.</li>
-          <li>You should now see three files in <code>/home/flis/</code>: <code>V_FLIS_PART.CSV</code>, <code>P_CAGE.CSV</code> and <code>V_CAGE_ADDRESS.CSV</code>. Only the first two are loaded; <code>V_CAGE_ADDRESS.CSV</code> isn't used and gets deleted with the rest in step 5. If a file landed inside a subfolder, note the folder name; you'll need it in step 3.</li>
+          <li>Drag <strong>Reference.zip</strong>, <strong>CAGE.zip</strong>, and <strong>Freight_Packaging.zip</strong> into the folder. File Manager unzips them on its own. Wait for all three to finish.</li>
+          <li>Check for <code>V_FLIS_PART.CSV</code> and <code>P_CAGE.CSV</code>. The extra <code>V_CAGE_ADDRESS.CSV</code> can be deleted with the rest in step 5. If a file landed inside a subfolder, use its actual path in step 3.</li>
+          <li>For packaging and freight, check that <code>V_FLIS_PACKAGING_1.CSV</code>, <code>V_FLIS_PACKAGING_2.CSV</code>, <code>V_FLIS_PACKAGING_3.CSV</code>, and <code>V_FREIGHT.CSV</code> are together. Use the directory containing all four files as <code>--dir</code>.</li>
         </ol>
 
         <h6 class="mt-3">3. Load them (SSH)</h6>
@@ -42,8 +44,15 @@
 <pre class="bg-body-secondary text-body border rounded p-2 user-select-all">/tmp/antenv/bin/python manage.py load_flis --part /home/flis/V_FLIS_PART.CSV --cage /home/flis/P_CAGE.CSV --by "Your Name"</pre>
         <p>Keep the SSH window open until it prints <code>Load … is now CURRENT.</code> and <code>Done.</code> This one command loads <em>both</em> files together, so company names and part numbers always come from the same month. There's no separate command per file.</p>
 
+        <p class="mb-1"><strong>d. Preview the packaging and freight load.</strong> This separate command reads all four extracted CSVs and prints the counts without writing a snapshot.</p>
+<pre class="bg-body-secondary text-body border rounded p-2 user-select-all">/tmp/antenv/bin/python manage.py load_flis_packaging --dir /home/flis --by "Your Name" --dry-run</pre>
+        <p class="mb-1"><strong>e. Publish packaging and freight.</strong> After reviewing the dry-run counts, start the load in the background.</p>
+<pre class="bg-body-secondary text-body border rounded p-2 user-select-all">nohup /tmp/antenv/bin/python manage.py load_flis_packaging --dir /home/flis --by "Your Name" &gt; /home/flis/packaging.log 2&gt;&amp;1 &amp;</pre>
+        <p>Check <code>/home/flis/packaging.log</code> for <code>Load … is now CURRENT.</code> before deleting the CSVs.</p>
+
         <h6 class="mt-3">4. Check it worked</h6>
         <p>Reload this page and look up any NSN. The Summary should say <em>DLA catalog data as of</em> today's date.</p>
+        <p>Open an NSN dossier and check the load date in <strong>Logistics → DLA catalog (FLIS)</strong>.</p>
 
         <h6 class="mt-3">5. Delete the files</h6>
         <p>Back in SSH (this empties only the <code>/home/flis</code> folder):</p>
@@ -54,7 +63,7 @@ ls /home/flis</pre>
         <h6 class="mt-3">If something goes wrong</h6>
         <ul class="mb-0">
           <li><strong><code>/tmp/antenv/bin/python: No such file or directory</code>:</strong> run <code>find /tmp -path "*/antenv/bin/python"</code> and use the path it prints in place of <code>/tmp/antenv/bin/python</code>.</li>
-          <li><strong>The files are still zipped</strong> (File Manager didn't unzip them): use <code>--part /home/flis/Reference.zip --cage /home/flis/CAGE.zip</code> instead. The command reads zips too.</li>
+          <li><strong>The files are still zipped:</strong> <code>load_flis</code> accepts <code>--part /home/flis/Reference.zip --cage /home/flis/CAGE.zip</code>. For <code>load_flis_packaging</code>, extract the four CSVs first.</li>
           <li><strong>"missing required column", "no member named …" or "could not be decoded":</strong> DLA changed the file. Don't retry; send the error to whoever looks after the app. The page keeps last month's data.</li>
           <li><strong>The SSH window disconnected during the real load:</strong> just run step 3c again. The half-finished load is ignored by the page and cleaned up automatically after a day.</li>
         </ul>

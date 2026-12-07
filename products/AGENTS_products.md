@@ -20,6 +20,7 @@ Defines how to safely modify the `products` app for AI coding agents and develop
 - `NsnCreateView` (`contracts/views/nsn_views.py`) via `products:nsn_create` — catalog Create NSN (dedupes on `nsn_normalized`)
 - `management/commands/backfill_nsn_normalized.py` — idempotent `nsn_normalized` recovery after raw SQL writes (blanks overflow rows)
 - `management/commands/list_unnormalized_nsns.py` — rerunnable audit of `nsn_code` values that normalize to >13 characters
+- DLA packaging and freight snapshots and the manual `load_flis_packaging` command
 - URL namespace `products` with portal routes plus shims: `nsn_create`, `nsn_edit`, `nsn_search` → `contracts/views`
 - Admin registrations for both models
 - Portal templates: `observatory.html`, `nsn_detail.html`, `supplier_nsns.html`, `search_results.html`, plus `nsn_edit.html` (extend `contract_base.html` only — no header/footer overrides)
@@ -33,7 +34,6 @@ Defines how to safely modify the `products` app for AI coding agents and develop
 - NSN form definition — lives in `contracts/forms.py` (`NsnForm`); portal logistics edits use `products/forms.py` (`NsnLogisticsForm`) — keep both in sync when packout fields change
 - NSN API endpoint for select widgets — lives in `contracts/views/api_views.py`
 - `dibbs.ApprovedSource` data — `products` reads this model from the NSN detail view (`get_approved_sources_data`) but does not own its schema, import logic, or admin. Any schema change to `ApprovedSource` (especially renaming `nsn`, `approved_cage`, `part_number`, `company_name`, or `import_batch`) is the sales app's responsibility, but it silently breaks the NSN detail page if the read site here is not updated in the same change.
-- No services, signals, or tasks beyond `backfill_nsn_normalized` / `list_unnormalized_nsns` management commands
 
 This app started as **glue/domain infrastructure** but now also owns a real read-focused detail page and a small JSON packout endpoint. Treat `models.py`, `views.py`, `urls.py`, and `migrations/` as the blast radius for most change types.
 
@@ -253,6 +253,12 @@ Note: `contracts/management/commands/refresh_nsn_view.py` touches `contracts_nsn
 
 - **`Write a Release Note`** If your change is user-facing or significant, create a release note in the `release_notes/` directory following the strict frontmatter rules in Section 16.
 ---
+
+### DLA FLIS packaging and freight
+
+- Only `load_flis_packaging` writes the FLIS snapshot tables. The loader never writes `Nsn`.
+- Dossier FLIS reads use the CURRENT snapshot. **Copy to logistics** must pre-fill the existing **Edit logistics** modal and use its existing Save path.
+- Keep DIBBS model imports lazy inside the loader. The FLIS feature never imports from `quote`.
 
 ## 12. Testing and Verification Expectations
 

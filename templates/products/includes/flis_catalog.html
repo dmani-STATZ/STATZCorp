@@ -1,0 +1,48 @@
+<section class="nsn-detail-flis-catalog" aria-labelledby="flis-heading">
+    <h3 class="h6" id="flis-heading">DLA catalog (FLIS)</h3>
+    <p class="small text-body-secondary">Reference data from DLA. Figures cover one unit pack, which may hold more than one item.</p>
+    {% if flis is None %}
+        <p class="small mb-0">DLA catalog data not loaded.</p>
+    {% else %}
+        {% if not flis.has_rows %}
+            <p class="small">DLA has no packaging data for this NSN.</p>
+        {% endif %}
+        {% for packaging in flis.primary %}
+            {% include "products/includes/flis_packaging_activity.html" %}
+        {% endfor %}
+        {% for freight in flis.freight %}
+            {% if freight.nmfc or freight.nmfc_sub or freight.nmf_desc or freight.codes %}
+                <div class="nsn-detail-flis-block">
+                    <h4 class="h6 mb-1">Freight{% if freight.acty_cd %} ({{ freight.acty_cd }}){% endif %}</h4>
+                    {% if freight.nmfc or freight.nmfc_sub or freight.nmf_desc %}
+                        <p class="mb-1">{% if freight.nmfc or freight.nmfc_sub %}NMFC {{ freight.nmfc }}{% if freight.nmfc_sub %} / {{ freight.nmfc_sub }}{% endif %}{% endif %}{% if freight.nmf_desc %} {{ freight.nmf_desc }}{% endif %}</p>
+                    {% endif %}
+                    {% if freight.codes %}
+                        <details>
+                            <summary>Other DLA freight codes</summary>
+                            <ul class="nsn-detail-flis-codes">
+                                {% for header, value in freight.codes.items %}
+                                    <li>{{ header }}: {{ value }}</li>
+                                {% endfor %}
+                            </ul>
+                        </details>
+                    {% endif %}
+                </div>
+            {% endif %}
+        {% endfor %}
+        {% if flis.other %}
+            <details class="nsn-detail-flis-block">
+                <summary>Other DLA activities</summary>
+                {% for packaging in flis.other %}
+                    <div class="nsn-detail-flis-block">
+                        <h4 class="h6 mb-1">PICA_SICA: {{ packaging.activity|default:"(blank)" }}</h4>
+                        {% include "products/includes/flis_packaging_activity.html" %}
+                    </div>
+                {% endfor %}
+            </details>
+        {% endif %}
+        {% if flis.finished_date %}
+            <p class="small text-body-secondary mb-0">DLA FLIS data loaded {{ flis.finished_date|date:"Y-m-d" }}.</p>
+        {% endif %}
+    {% endif %}
+</section>
