@@ -24,6 +24,7 @@
       </div>
       {% if sol %}<input type="hidden" name="sol" value="{{ sol }}">{% endif %}
       <div class="col-auto ms-auto">
+        <button type="button" class="btn btn-link" data-bs-toggle="modal" data-bs-target="#flisHelpModal" title="How to update the DLA catalog each month"><i class="bi bi-question-circle" aria-hidden="true"></i> Updating the DLA catalog</button>
         <a href="{% url 'quote:nsn_hidden_cages' %}" class="btn btn-link">Hidden companies</a>
         <a href="{% url 'quote:leads' %}" class="btn btn-link">Leads</a>
       </div>
@@ -77,6 +78,7 @@
 {% endif %}
 {% include "quote/leads/_drawer_shell.html" %}
 </div>
+{% include "quote/nsn_sources/_flis_help.html" %}
 {% endblock content %}
 
 {% block extra_js %}

@@ -478,7 +478,7 @@ Sidebar, header, toast and modal systems are hands-off — add to them, do not r
 ## Links that open another tab
 Reference lookups reuse one named tab per destination instead of `_blank`:
 `statz_sam`, `statz_dla_cage`, `statz_entity`, `statz_sol_pdf`,
-`statz_dibbs_data`. Do **not** add `rel="noopener"` to these -- Chrome then
+`statz_dibbs_data`, `statz_nsn` (NSN Sources), `statz_dla_flis` (DLA FLIS reading room). Do **not** add `rel="noopener"` to these -- Chrome then
 opens an isolated tab it can never find by name again, and tabs pile up. Use
 named targets only for trusted destinations (.gov sites, our own pages); links
 to scraped or user-supplied URLs (notice links, company websites) stay

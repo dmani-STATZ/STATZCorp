@@ -1,7 +1,7 @@
 ---
 id: 2026-12-07-nsn-sources-and-leads
 title: NSN Sources and supplier leads in Quotes
-published: false
+published: true
 publish_date: 2026-12-07
 tags: [new, sales]
 critical: false

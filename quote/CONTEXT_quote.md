@@ -692,8 +692,13 @@ Access matches the rest of Quotes: `@login_required` plus middleware `AppPermiss
   before the flip marks the load FAILED, removes its rows and leaves the previous CURRENT untouched; the page keeps
   working from it. If only the post-flip cleanup fails the new load stays CURRENT and the leftovers are removed by
   the next successful run. More than 5,000,000 kept part rows aborts before writing (don't raise the limit). A
-  process killed mid-load leaves a RUNNING row that readers ignore; mark it FAILED by hand. Load rows are kept as
-  the audit trail.
+  process killed mid-load (SSH window closed) leaves a RUNNING row that readers ignore; the next successful load
+  marks any RUNNING row older than 24 h FAILED and removes its rows. Load rows are kept as the audit trail.
+  The same steps, spelled out for whoever runs it, are in the **Updating the DLA catalog** (?) help on NSN Sources
+  (`templates/quote/nsn_sources/_flis_help.html`): upload the zips to `/home/flis/` with Kudu File Manager (it unzips
+  them), run the commands with `/tmp/antenv/bin/python` from `/home/site/wwwroot`, then `rm -rf /home/flis/*`.
+  Confirmed 2026-12-07: File Manager unzips on drop, giving `V_FLIS_PART.CSV`, `P_CAGE.CSV` and `V_CAGE_ADDRESS.CSV`
+  (the last is not loaded). The command takes the CSV paths; zip input stays supported as a fallback.
 
 ## 14a. Demo Data (dev only)
 `python manage.py seed_quote_demo` seeds ten solicitations across every stage

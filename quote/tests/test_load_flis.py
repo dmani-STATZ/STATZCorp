@@ -285,6 +285,24 @@ class LoadFlisTests(FlisFixtureMixin, TestCase):
         newest = QuoteFlisLoad.objects.get(status=QuoteFlisLoad.STATUS_CURRENT)
         self.assertEqual(QuoteFlisPart.objects.exclude(load=newest).count(), 0)
 
+    def test_abandoned_running_load_is_failed_and_cleaned_on_the_next_run(self):
+        from datetime import timedelta
+
+        stale = QuoteFlisLoad.objects.create(status=QuoteFlisLoad.STATUS_RUNNING, run_by='ops', part_file='p', cage_file='c',
+                                             started_at=timezone.now() - timedelta(hours=25))
+        QuoteFlisPart.objects.create(load=stale, niin='000000042', part_number='X', cage='ABC12')
+        live = QuoteFlisLoad.objects.create(status=QuoteFlisLoad.STATUS_RUNNING, run_by='ops', part_file='p', cage_file='c')
+        QuoteFlisPart.objects.create(load=live, niin='000000042', part_number='Y', cage='ABC12')
+        part_path, cage_path = self.files()
+        call_command('load_flis', part=part_path, cage=cage_path, by='Ops', stdout=io.StringIO())
+        stale.refresh_from_db()
+        live.refresh_from_db()
+        self.assertEqual(stale.status, QuoteFlisLoad.STATUS_FAILED)
+        self.assertIn('Abandoned', stale.error)
+        self.assertFalse(QuoteFlisPart.objects.filter(load=stale).exists())
+        self.assertEqual(live.status, QuoteFlisLoad.STATUS_RUNNING)  # someone else's run in progress: untouched
+        self.assertTrue(QuoteFlisPart.objects.filter(load=live).exists())
+
     def test_missing_by_is_rejected(self):
         part_path, cage_path = self.files()
         with self.assertRaisesMessage(flis_load.FlisLoadError, '--by'):

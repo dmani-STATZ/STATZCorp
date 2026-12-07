@@ -23,6 +23,7 @@ import re
 import time
 import zipfile
 from dataclasses import dataclass, field
+from datetime import timedelta
 
 from django.db import transaction
 from django.utils import timezone
@@ -356,10 +357,25 @@ def _delete_children(load_ids) -> None:
                 start += DELETE_PK_SPAN
 
 
+STALE_RUNNING_AFTER = timedelta(hours=24)
+
+
 def cleanup_inactive_loads(exclude_ids=()) -> None:
-    """Remove child rows of every SUPERSEDED / FAILED load (never CURRENT, never another RUNNING)."""
+    """Remove child rows of every SUPERSEDED / FAILED load (never CURRENT, never a live RUNNING one).
+
+    A RUNNING load older than ``STALE_RUNNING_AFTER`` was abandoned (SSH window closed mid-load); it is
+    marked FAILED first so its rows go too.
+    """
     from quote.models import QuoteFlisLoad
 
+    QuoteFlisLoad.objects.filter(
+        status=QuoteFlisLoad.STATUS_RUNNING,
+        started_at__lt=timezone.now() - STALE_RUNNING_AFTER,
+    ).exclude(pk__in=list(exclude_ids)).update(
+        status=QuoteFlisLoad.STATUS_FAILED,
+        finished_at=timezone.now(),
+        error='Abandoned: still RUNNING after 24 hours (the process was stopped).',
+    )
     ids = list(
         QuoteFlisLoad.objects.filter(
             status__in=[QuoteFlisLoad.STATUS_SUPERSEDED, QuoteFlisLoad.STATUS_FAILED],

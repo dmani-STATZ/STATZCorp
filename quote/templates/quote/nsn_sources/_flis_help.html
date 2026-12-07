@@ -1,0 +1,68 @@
+{% comment %}
+  "How to update the DLA catalog" help. Static (no queries). Included once by nsn_sources.html; opened by any
+  button with data-bs-toggle="modal" data-bs-target="#flisHelpModal" (Bootstrap's data API also works for
+  buttons inside panel fragments loaded later).
+{% endcomment %}
+<div class="modal fade" id="flisHelpModal" tabindex="-1" aria-labelledby="flisHelpModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="flisHelpModalLabel">Updating the DLA catalog (once a month)</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body small">
+        <p>The <em>DLA catalog</em> rows on this page come from two free DLA files that change every month. Loading them takes about 15 minutes, mostly waiting. If anything goes wrong, nothing breaks: the page keeps using last month's data.</p>
+
+        <h6 class="mt-3">1. Download the two files</h6>
+        <ol>
+          <li>Open the <a href="https://www.dla.mil/Information-Operations/FLIS-Data-Electronic-Reading-Room" target="statz_dla_flis">DLA FLIS Data Electronic Reading Room</a>.</li>
+          <li>Download <strong>Reference.zip</strong> (the big one: part numbers, file <code>V_FLIS_PART.CSV</code> inside) and <strong>CAGE.zip</strong> (company names and addresses, file <code>P_CAGE.CSV</code> inside).</li>
+          <li>Leave them as zip files. Don't open or rename them.</li>
+        </ol>
+
+        <h6 class="mt-3">2. Upload them to the server (Kudu File Manager)</h6>
+        <ol>
+          <li>Azure Portal → the STATZ App Service → <strong>Advanced Tools</strong> → <strong>Go</strong>. Kudu opens in a new tab.</li>
+          <li>Open the <strong>File Manager</strong> and go to <code>/home</code>. If there's no <code>flis</code> folder, create one. Open <code>/home/flis/</code>.</li>
+          <li>Drag <strong>Reference.zip</strong> and <strong>CAGE.zip</strong> into the folder. File Manager unzips them on its own. Wait until both finish; the Reference file is large.</li>
+          <li>You should now see three files in <code>/home/flis/</code>: <code>V_FLIS_PART.CSV</code>, <code>P_CAGE.CSV</code> and <code>V_CAGE_ADDRESS.CSV</code>. Only the first two are loaded; <code>V_CAGE_ADDRESS.CSV</code> isn't used and gets deleted with the rest in step 5. If a file landed inside a subfolder, note the folder name; you'll need it in step 3.</li>
+        </ol>
+
+        <h6 class="mt-3">3. Load them (SSH)</h6>
+        <p>Open SSH: in Kudu, the <strong>SSH</strong> tab, or in the Azure Portal, App Service → <strong>SSH</strong> → <strong>Go</strong>. Type or paste each command below and press Enter. Wait for each one to finish before the next.</p>
+        <p class="mb-1"><strong>a. Go to the app folder and check the files are there:</strong></p>
+<pre class="bg-body-secondary text-body border rounded p-2 user-select-all">cd /home/site/wwwroot
+ls -lh /home/flis</pre>
+        <p>You should see both CSV files with sizes. If you don't, go back to step 2.</p>
+
+        <p class="mb-1"><strong>b. Test run (reads both files, changes nothing).</strong> Put your name in place of <code>Your Name</code>:</p>
+<pre class="bg-body-secondary text-body border rounded p-2 user-select-all">/tmp/antenv/bin/python manage.py load_flis --part /home/flis/V_FLIS_PART.CSV --cage /home/flis/P_CAGE.CSV --by "Your Name" --dry-run</pre>
+        <p>This takes a few minutes and may sit quietly while it reads. It's done when it prints <code>DRY RUN: nothing was written.</code> and a list of counts. <em>Part rows kept</em> and <em>CAGE rows kept</em> should both be more than 0. If it prints an error instead, stop here and send the error to whoever looks after the app.</p>
+
+        <p class="mb-1"><strong>c. Real load.</strong> The same command without <code>--dry-run</code>:</p>
+<pre class="bg-body-secondary text-body border rounded p-2 user-select-all">/tmp/antenv/bin/python manage.py load_flis --part /home/flis/V_FLIS_PART.CSV --cage /home/flis/P_CAGE.CSV --by "Your Name"</pre>
+        <p>Keep the SSH window open until it prints <code>Load … is now CURRENT.</code> and <code>Done.</code> This one command loads <em>both</em> files together, so company names and part numbers always come from the same month. There's no separate command per file.</p>
+
+        <h6 class="mt-3">4. Check it worked</h6>
+        <p>Reload this page and look up any NSN. The Summary should say <em>DLA catalog data as of</em> today's date.</p>
+
+        <h6 class="mt-3">5. Delete the files</h6>
+        <p>Back in SSH (this empties only the <code>/home/flis</code> folder):</p>
+<pre class="bg-body-secondary text-body border rounded p-2 user-select-all">rm -rf /home/flis/*
+ls /home/flis</pre>
+        <p>The second command should print nothing. You can also delete them from Kudu File Manager instead.</p>
+
+        <h6 class="mt-3">If something goes wrong</h6>
+        <ul class="mb-0">
+          <li><strong><code>/tmp/antenv/bin/python: No such file or directory</code>:</strong> run <code>find /tmp -path "*/antenv/bin/python"</code> and use the path it prints in place of <code>/tmp/antenv/bin/python</code>.</li>
+          <li><strong>The files are still zipped</strong> (File Manager didn't unzip them): use <code>--part /home/flis/Reference.zip --cage /home/flis/CAGE.zip</code> instead. The command reads zips too.</li>
+          <li><strong>"missing required column", "no member named …" or "could not be decoded":</strong> DLA changed the file. Don't retry; send the error to whoever looks after the app. The page keeps last month's data.</li>
+          <li><strong>The SSH window disconnected during the real load:</strong> just run step 3c again. The half-finished load is ignored by the page and cleaned up automatically after a day.</li>
+        </ul>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+      </div>
+    </div>
+  </div>
+</div>

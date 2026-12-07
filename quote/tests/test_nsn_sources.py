@@ -298,6 +298,16 @@ class NsnSourcesViewTests(TestCase):
         b1.assert_not_called()
         b2.assert_not_called()
 
+    def test_flis_help_is_on_the_page_and_the_summary(self):
+        response = self.client.get(reverse('quote:nsn_sources'))
+        self.assertContains(response, 'id="flisHelpModal"')
+        self.assertContains(response, 'data-bs-target="#flisHelpModal"')
+        for text in ('/home/flis/', 'File Manager', '--dry-run', 'rm -rf /home/flis/*',
+                     '/tmp/antenv/bin/python manage.py load_flis --part /home/flis/V_FLIS_PART.CSV --cage /home/flis/P_CAGE.CSV'):
+            self.assertContains(response, text)
+        summary = self.client.get(reverse('quote:nsn_sources_panel', args=[NSN, 'summary']))
+        self.assertContains(summary, 'data-bs-target="#flisHelpModal"', count=2)  # no-load warning + DLA catalog row
+
     def test_invalid_nsn_shows_error_without_panels(self):
         response = self.client.get(reverse('quote:nsn_sources'), {'nsn': '5340-01-123'})
         self.assertContains(response, 'Enter a 13-digit NSN')
