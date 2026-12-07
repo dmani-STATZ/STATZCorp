@@ -1,0 +1,76 @@
+{% extends "quote/base.html" %}
+{% load static %}
+
+{% block content %}
+<div class="page-heading mb-4">
+  <div>
+    <h1 class="page-title">Leads</h1>
+    <p class="page-subtitle">Companies we've started working that aren't in the supplier directory yet. Start a lead from <a href="{% url 'quote:nsn_sources' %}">NSN Sources</a>.</p>
+  </div>
+</div>
+
+<div class="card mb-3">
+  <div class="card-body">
+    <form method="get" action="{% url 'quote:leads' %}" class="row g-2 align-items-end">
+      <div class="col-sm-4 col-lg-3">
+        <label class="form-label small mb-0" for="leadsStatus">Status</label>
+        <select class="form-select form-select-sm" id="leadsStatus" name="status">
+          <option value="">Any status</option>
+          {% for value, label in status_choices %}<option value="{{ value }}"{% if value == status %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="col-sm-5 col-lg-4">
+        <label class="form-label small mb-0" for="leadsSearch">Search</label>
+        <input type="search" class="form-control form-control-sm" id="leadsSearch" name="q" value="{{ q }}" placeholder="CAGE, company or contact">
+      </div>
+      <div class="col-auto">
+        <div class="form-check mb-1">
+          <input class="form-check-input" type="checkbox" id="leadsDue" name="due" value="1"{% if due %} checked{% endif %}>
+          <label class="form-check-label small" for="leadsDue">Follow-up due</label>
+        </div>
+      </div>
+      <div class="col-auto">
+        <button type="submit" class="btn btn-primary btn-sm">Filter</button>
+        {% if status or q or due %}<a href="{% url 'quote:leads' %}" class="btn btn-link btn-sm">Clear</a>{% endif %}
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="nsnSourcesRoot" data-page="leads"{% if open_url %} data-open-url="{{ open_url }}"{% endif %}>
+<div class="card">
+  <div class="table-responsive">
+    <table class="table table-sm table-hover align-middle mb-0">
+      <thead>
+        <tr>
+          <th>CAGE</th><th>Company</th><th>Status</th><th>In directory</th>
+          <th class="text-end">Contacts</th><th>Last activity</th><th>Next follow-up</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for row in rows %}
+        <tr class="quote-lead-row" data-lead-open="{% url 'quote:lead_drawer' row.cage %}" tabindex="0" role="button" aria-label="Open lead {{ row.cage }}">
+          <td class="font-monospace">{{ row.cage }}</td>
+          <td>{{ row.company_name }}{% if row.city or row.state %}<div class="small text-body-secondary">{{ row.city }}{% if row.city and row.state %}, {% endif %}{{ row.state }}</div>{% endif %}</td>
+          <td><span class="badge bg-body-secondary text-body border fw-normal">{{ row.status_label }}</span></td>
+          <td>{% if row.in_directory %}<span class="badge text-bg-success">In directory</span>{% else %}<span class="text-body-secondary">—</span>{% endif %}</td>
+          <td class="text-end">{{ row.active_contacts }}</td>
+          <td class="small">{% if row.last_activity_at %}{{ row.last_activity_at|date:"M j, Y" }}{% else %}—{% endif %}</td>
+          <td class="small">{% if row.next_follow_up %}<span{% if row.due %} class="text-danger-emphasis fw-semibold"{% endif %}>{{ row.next_follow_up|date:"M j, Y" }}</span>{% else %}—{% endif %}</td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="7" class="text-body-secondary">No leads{% if status or q or due %} match these filters{% endif %}.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if truncated %}<div class="card-footer small text-body-secondary">Showing the first {{ limit }}. Narrow the filters to see the rest.</div>{% endif %}
+</div>
+{% include "quote/leads/_drawer_shell.html" %}
+</div>
+{% endblock content %}
+
+{% block extra_js %}
+{{ block.super }}
+<script src="{% static 'quote/js/nsn-sources.js' %}"></script>
+{% endblock extra_js %}

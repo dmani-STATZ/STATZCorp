@@ -8,6 +8,13 @@ See AGENTS_quote.md.
 """
 from .base import AuditModel
 from .bids import QuoteBid
+from .flis import QuoteFlisCage, QuoteFlisLoad, QuoteFlisPart
+from .leads import (
+    QuoteCageExclusion,
+    QuoteLeadActivity,
+    QuoteLeadContact,
+    QuoteSupplierLead,
+)
 from .matching import (
     QuoteCapabilityImport,
     QuoteSolicitationMatch,
@@ -34,12 +41,18 @@ __all__ = [
     'CLAIM_DURATION',
     'BidOutcome',
     'QuoteBid',
+    'QuoteCageExclusion',
     'QuoteCapabilityImport',
     'QuoteEmail',
     'QuoteEmailAttachment',
     'QuoteEmailScan',
     'QuoteEmailSolLink',
     'QuoteEmailTriage',
+    'QuoteFlisCage',
+    'QuoteFlisLoad',
+    'QuoteFlisPart',
+    'QuoteLeadActivity',
+    'QuoteLeadContact',
     'QuotePackhouseRFQ',
     'QuoteRFQ',
     'QuoteSenderBlock',
@@ -48,6 +61,7 @@ __all__ = [
     'QuoteSolicitation',
     'QuoteSolicitationMatch',
     'QuoteSupplierFSC',
+    'QuoteSupplierLead',
     'QuoteSupplierNSN',
     'QuoteSupplierQuote',
     'QuoteTestSend',

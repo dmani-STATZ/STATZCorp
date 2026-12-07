@@ -63,10 +63,20 @@
         <div class="quote-phase-links">
           <a href="{% url 'quote:our_bids' %}"
              class="app-subnav-link {% if section == 'our_bids' %}active{% endif %}">Our Bids</a>
-          <a href="{% url 'quote:supplier_research' %}"
-             class="app-subnav-link {% if section == 'supplier_research' %}active{% endif %}">Supplier Research</a>
         </div>
         <span class="quote-phase-label">Phase 4</span>
+      </div>
+      <span class="quote-phase-sep" aria-hidden="true">|</span>
+      <div class="quote-phase" role="group" aria-label="Research">
+        <div class="quote-phase-links">
+          <a href="{% url 'quote:supplier_research' %}"
+             class="app-subnav-link {% if section == 'supplier_research' %}active{% endif %}">Supplier Research</a>
+          <a href="{% url 'quote:nsn_sources' %}"
+             class="app-subnav-link {% if section == 'nsn_sources' %}active{% endif %}">NSN Sources</a>
+          <a href="{% url 'quote:leads' %}"
+             class="app-subnav-link {% if section == 'leads' %}active{% endif %}">Leads</a>
+        </div>
+        <span class="quote-phase-label">Research</span>
       </div>
       {% if request.user.is_superuser %}
       <span class="quote-phase-sep" aria-hidden="true">|</span>

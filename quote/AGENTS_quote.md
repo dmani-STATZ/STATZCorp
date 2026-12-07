@@ -11,7 +11,9 @@ this file is not a repeat of it.
 - **Owns:** all quoting workflow data — `QuoteSolicitation`, `QuoteSupplierNSN`,
   `QuoteSupplierFSC`, `QuoteCapabilityImport`, `QuoteSolicitationMatch`, `QuoteRFQ`,
   `QuoteSupplierQuote`, `QuotePackhouseRFQ`, `QuoteBid`, `QuoteEmail`, `QuoteEmailAttachment`,
-  `QuoteEmailSolLink`, `BidOutcome`. All `quote_*` tables.
+  `QuoteEmailSolLink`, `BidOutcome`, the FLIS snapshot (`QuoteFlisLoad` / `QuoteFlisPart` / `QuoteFlisCage`)
+  and supplier leads (`QuoteSupplierLead`, `QuoteLeadContact`, `QuoteLeadActivity`, `QuoteCageExclusion`).
+  All `quote_*` tables.
 - **Owns operationally:** solicitation pipeline state, supplier matching, RFQ dispatch,
   supplier quote entry and cost buildup, bid staging, BQ file generation, post-award
   reconciliation and the "Our Bids" analytics.
@@ -136,6 +138,26 @@ permission gating silently stops applying.
   by the template; `registration_expiry` is a `date` or, if unparseable, the raw string (no badges).
 - Chip styling in dark mode: `text-bg-light` stays bright white, so classification chips use
   `bg-body-secondary text-body border`.
+
+### NSN Sources and supplier leads (`services/nsn_sources.py`, `services/leads.py`, `load_flis`)
+- **Lead / contact / activity / exclusion writes go only through `services/leads.py`.** No
+  `QuoteSupplierLead.objects.create` (or update) in a view, task, admin or another app.
+- **FLIS rows are written only by `load_flis`** (`services/flis_load.py`). Readers use the one CURRENT load and
+  never read RUNNING / SUPERSEDED / FAILED rows. Never cast a NIIN to int. Match CSV columns by header name.
+  Don't raise `MAX_PART_ROWS`, load more FLIS columns / files, or change keep rules without a decision.
+- **Lead tables never FK `dibbs`** (SOL / NSN are strings) and never FK `suppliers.Supplier`. "In the directory"
+  is derived from `Supplier.cage_code` on every read; never store it. `quote` never writes `Supplier` or `Contact`:
+  promotion is the rep using the supplier create page (`supplier_create_url` builds the prefill link).
+- **No SAM calls anywhere in this feature** (not `get_or_fetch_cage`, not `lookup_cage`). Names come from
+  `cage_names.resolve_cages` via `nsn_sources_display` (SAM cache → directory → FLIS company; never the AS file's
+  `company_name`). Tests patch both SAM functions to raise.
+- `QuoteLeadActivity` is append-only: no update / delete path, ever. STATUS entries are written only by `save_lead`.
+- Approved-source and award rows always show; only catalog-only rows are filtered, by one reason in the documented
+  order. Keep that logic in `_hidden_reason` and the codes in `services/flis_codes.py`.
+- `build_sources` is one bulk query per source (chunked at 500 for `__in`); a test asserts the Sources panel's
+  query count is the same for 5 and 25 rows. Don't add per-row queries in the service or the template.
+- The shell (`nsn_sources`) makes no service calls; panels load from `nsn_sources_panel`. The drawer fragment
+  (`leads/_drawer.html`) has no inline `<script>`; `nsn-sources.js` inserts only server-rendered HTML.
 
 ### The Phase 2 drawer form (`templates/quote/mailbox/inbox.html`)
 - **It is one form shared by every SOL in the message.** All per-SOL state goes through

@@ -1,0 +1,197 @@
+{% comment %}
+  Lead drawer body: one fragment for NSN Sources and Leads. Inserted with innerHTML by
+  nsn-sources.js, so no inline script here. Forms marked data-lead-form post through fetch and the
+  response's html replaces this fragment.
+{% endcomment %}
+{% load nsn_filters %}
+<div data-lead-drawer data-cage="{{ lead.cage }}" data-title="{{ lead.company_name|default:lead.cage }} · {{ lead.cage }}">
+  <div class="mb-3">
+    <div class="h5 mb-1">{{ lead.company_name|default:"Name unknown" }}</div>
+    <div class="small d-flex flex-wrap align-items-center gap-2">
+      <a href="{% url 'quote:supplier_research' %}?cage={{ lead.cage|urlencode }}" target="statz_entity" class="font-monospace">{{ lead.cage }}</a>
+      {% if persisted %}<span class="badge bg-body-secondary text-body border fw-normal">{{ lead.get_status_display }}</span>{% else %}<span class="badge bg-body-secondary text-body border fw-normal">No lead yet</span>{% endif %}
+      {% if supplier %}<a href="{{ supplier.url }}">Supplier page</a>{% endif %}
+      {% if lead.last_activity_at %}<span class="text-body-secondary">Last activity {{ lead.last_activity_at|date:"M j, Y g:i A" }}</span>{% endif %}
+    </div>
+  </div>
+
+  {% if supplier %}
+  <div class="alert alert-info small" role="status">
+    <div><strong>In the directory:</strong> <a href="{{ supplier.url }}">{{ supplier.name|default:lead.cage }}</a>{% if supplier.archived %} <span class="badge text-bg-secondary">Archived</span>{% endif %}</div>
+    {% if contacts %}
+      <div class="mt-2 fw-semibold">Carry these over on the supplier page; mark RFQ recipients Sales</div>
+      <ul class="mb-0 mt-1">
+        {% for c in contacts %}
+        <li>{{ c.name }}{% if c.title %}, {{ c.title }}{% endif %}{% if c.phone %} · {{ c.phone }}{% endif %}{% if c.email %} · {{ c.email }}{% endif %}{% if c.is_sales %} · <em>RFQs</em>{% endif %}</li>
+        {% endfor %}
+      </ul>
+    {% elif not persisted %}
+      <div class="mt-1">This company is already a supplier. Work it from the supplier page.</div>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if persisted or not supplier %}
+  <form method="post" action="{% url 'quote:lead_save' lead.cage %}" data-lead-form="lead" class="mb-4" novalidate>
+    {% csrf_token %}
+    <input type="hidden" name="ctx_nsn" value="{{ ctx_nsn }}">
+    <input type="hidden" name="ctx_sol" value="{{ ctx_sol }}">
+    <h6 class="text-uppercase small text-body-secondary">Company</h6>
+    <div class="row g-2">
+      <div class="col-sm-8">
+        <label class="form-label small mb-0" for="leadCompany">Company name <span class="text-danger">*</span></label>
+        <input type="text" class="form-control form-control-sm" id="leadCompany" name="company_name" maxlength="255" value="{{ lead.company_name }}" required>
+        <div class="invalid-feedback d-block" data-error-for="company_name"></div>
+      </div>
+      <div class="col-sm-4">
+        <label class="form-label small mb-0" for="leadStatus">Status</label>
+        <select class="form-select form-select-sm" id="leadStatus" name="status">
+          {% for value, label in status_choices %}<option value="{{ value }}"{% if value == lead.status %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+        <div class="invalid-feedback d-block" data-error-for="status"></div>
+      </div>
+      <div class="col-sm-6">
+        <label class="form-label small mb-0" for="leadPhone">Phone</label>
+        <input type="text" class="form-control form-control-sm" id="leadPhone" name="phone" maxlength="50" value="{{ lead.phone }}">
+        <div class="invalid-feedback d-block" data-error-for="phone"></div>
+      </div>
+      <div class="col-sm-6">
+        <label class="form-label small mb-0" for="leadEmail">General email</label>
+        <input type="email" class="form-control form-control-sm" id="leadEmail" name="general_email" maxlength="254" value="{{ lead.general_email }}">
+        <div class="invalid-feedback d-block" data-error-for="general_email"></div>
+      </div>
+      <div class="col-12">
+        <label class="form-label small mb-0" for="leadWebsite">Website</label>
+        <input type="text" class="form-control form-control-sm" id="leadWebsite" name="website" maxlength="255" value="{{ lead.website }}" placeholder="https://">
+        <div class="invalid-feedback d-block" data-error-for="website"></div>
+      </div>
+      <div class="col-sm-5">
+        <label class="form-label small mb-0" for="leadCity">City</label>
+        <input type="text" class="form-control form-control-sm" id="leadCity" name="city" maxlength="100" value="{{ lead.city }}">
+        <div class="invalid-feedback d-block" data-error-for="city"></div>
+      </div>
+      <div class="col-sm-2">
+        <label class="form-label small mb-0" for="leadState">State</label>
+        <input type="text" class="form-control form-control-sm" id="leadState" name="state" maxlength="50" value="{{ lead.state }}">
+        <div class="invalid-feedback d-block" data-error-for="state"></div>
+      </div>
+      <div class="col-sm-2">
+        <label class="form-label small mb-0" for="leadZip">ZIP</label>
+        <input type="text" class="form-control form-control-sm" id="leadZip" name="zip" maxlength="20" value="{{ lead.zip }}">
+        <div class="invalid-feedback d-block" data-error-for="zip"></div>
+      </div>
+      <div class="col-sm-3">
+        <label class="form-label small mb-0" for="leadCountry">Country</label>
+        <input type="text" class="form-control form-control-sm" id="leadCountry" name="country" maxlength="100" value="{{ lead.country }}">
+        <div class="invalid-feedback d-block" data-error-for="country"></div>
+      </div>
+      <div class="col-sm-5">
+        <label class="form-label small mb-0" for="leadFollowUp">Next follow-up</label>
+        <input type="date" class="form-control form-control-sm" id="leadFollowUp" name="next_follow_up" value="{{ lead.next_follow_up|date:'Y-m-d' }}">
+        <div class="invalid-feedback d-block" data-error-for="next_follow_up"></div>
+      </div>
+      <div class="col-12">
+        <label class="form-label small mb-0" for="leadNotes">Notes</label>
+        <textarea class="form-control form-control-sm" id="leadNotes" name="notes" rows="3">{{ lead.notes }}</textarea>
+        <div class="invalid-feedback d-block" data-error-for="notes"></div>
+      </div>
+    </div>
+    <div class="invalid-feedback d-block" data-error-for="__all__"></div>
+    <div class="mt-2 d-flex gap-2">
+      <button type="submit" class="btn btn-primary btn-sm">{% if persisted %}Save lead{% else %}Start lead{% endif %}</button>
+    </div>
+  </form>
+  {% endif %}
+
+  {% if persisted %}
+  <h6 class="text-uppercase small text-body-secondary">Contacts</h6>
+  {% for c in contacts %}
+  <div class="border rounded p-2 mb-2 small">
+    <div class="d-flex flex-wrap align-items-start gap-2">
+      <div class="me-auto">
+        <div class="fw-semibold">{{ c.name }}{% if c.title %} <span class="fw-normal text-body-secondary">· {{ c.title }}</span>{% endif %}{% if c.is_sales %} <span class="badge bg-body-secondary text-body border fw-normal">RFQs</span>{% endif %}</div>
+        <div>{% if c.phone %}{{ c.phone }}{% endif %}{% if c.phone and c.email %} · {% endif %}{% if c.email %}<a href="mailto:{{ c.email }}">{{ c.email }}</a>{% endif %}</div>
+        {% if c.notes %}<div class="text-body-secondary">{{ c.notes }}</div>{% endif %}
+      </div>
+      <button type="button" class="btn btn-link btn-sm p-0" data-bs-toggle="collapse" data-bs-target="#leadContactEdit{{ c.pk }}" aria-expanded="false">Edit</button>
+      <form method="post" action="{% url 'quote:lead_contact_remove' lead.cage c.pk %}" data-lead-form="contact-remove" class="d-inline">
+        {% csrf_token %}
+        <input type="hidden" name="ctx_nsn" value="{{ ctx_nsn }}">
+        <input type="hidden" name="ctx_sol" value="{{ ctx_sol }}">
+        <button type="submit" class="btn btn-link btn-sm p-0 text-danger">Remove</button>
+      </form>
+    </div>
+    <div class="collapse mt-2" id="leadContactEdit{{ c.pk }}">
+      {% include "quote/leads/_contact_form.html" with contact=c %}
+    </div>
+  </div>
+  {% empty %}
+  <p class="small text-body-secondary">No contacts yet.</p>
+  {% endfor %}
+  <details class="mb-4">
+    <summary class="small">Add a contact</summary>
+    <div class="mt-2">{% include "quote/leads/_contact_form.html" with contact=None %}</div>
+  </details>
+
+  <h6 class="text-uppercase small text-body-secondary">Activity</h6>
+  <form method="post" action="{% url 'quote:lead_activity_add' lead.cage %}" data-lead-form="activity" class="border rounded p-2 mb-3" novalidate>
+    {% csrf_token %}
+    <input type="hidden" name="ctx_nsn" value="{{ ctx_nsn }}">
+    <input type="hidden" name="ctx_sol" value="{{ ctx_sol }}">
+    <div class="row g-2">
+      <div class="col-sm-4">
+        <label class="form-label small mb-0" for="activityKind">Type</label>
+        <select class="form-select form-select-sm" id="activityKind" name="kind">
+          {% for value, label in activity_kinds %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+        </select>
+        <div class="invalid-feedback d-block" data-error-for="kind"></div>
+      </div>
+      <div class="col-sm-8">
+        <label class="form-label small mb-0" for="activityContact">With</label>
+        <select class="form-select form-select-sm" id="activityContact" name="contact_id">
+          <option value="">—</option>
+          {% for c in contacts %}<option value="{{ c.pk }}">{{ c.name }}</option>{% endfor %}
+        </select>
+        <div class="invalid-feedback d-block" data-error-for="contact_id"></div>
+      </div>
+      <div class="col-12">
+        <label class="form-label small mb-0" for="activitySummary">What happened <span class="text-danger">*</span></label>
+        <textarea class="form-control form-control-sm" id="activitySummary" name="summary" rows="3" maxlength="2000" required></textarea>
+        <div class="invalid-feedback d-block" data-error-for="summary"></div>
+      </div>
+      <div class="col-sm-6">
+        <label class="form-label small mb-0" for="activityNsn">NSN</label>
+        <input type="text" class="form-control form-control-sm font-monospace" id="activityNsn" name="nsn" maxlength="20" value="{{ ctx_nsn }}">
+        <div class="invalid-feedback d-block" data-error-for="nsn"></div>
+      </div>
+      <div class="col-sm-6">
+        <label class="form-label small mb-0" for="activitySol">SOL number</label>
+        <input type="text" class="form-control form-control-sm font-monospace" id="activitySol" name="sol_number" maxlength="30" value="{{ ctx_sol }}">
+        <div class="invalid-feedback d-block" data-error-for="sol_number"></div>
+      </div>
+    </div>
+    <button type="submit" class="btn btn-outline-primary btn-sm mt-2">Log it</button>
+  </form>
+  <ul class="list-unstyled small mb-4">
+    {% for a in activities %}
+    <li class="border-start border-3 ps-2 mb-2">
+      <div class="text-body-secondary">
+        <strong class="text-body">{{ a.get_kind_display }}</strong> · {{ a.created_at|date:"M j, Y g:i A" }} · {{ a.created_by.get_full_name|default:a.created_by.get_username }}
+        {% if a.contact %} · with {{ a.contact.name }}{% if not a.contact.is_active %} (removed){% endif %}{% endif %}
+        {% if a.nsn %} · <span class="font-monospace">{{ a.nsn|format_nsn }}</span>{% endif %}{% if a.sol_number %} · <span class="font-monospace">{{ a.sol_number }}</span>{% endif %}
+      </div>
+      <div>{{ a.summary|linebreaksbr }}</div>
+    </li>
+    {% empty %}
+    <li class="text-body-secondary">Nothing logged yet.</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+
+  {% if add_to_directory_url %}
+  <div class="border-top pt-3">
+    <a href="{{ add_to_directory_url }}" class="btn btn-outline-success btn-sm" target="_blank" rel="noopener">Add to directory</a>
+    <div class="small text-body-secondary mt-1">Add before you send an RFQ or log a quote. Both need a directory supplier.</div>
+  </div>
+  {% endif %}
+</div>

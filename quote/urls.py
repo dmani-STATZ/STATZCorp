@@ -87,6 +87,18 @@ urlpatterns = [
     path('settings/save/', views.settings_save, name='settings_save'),
     path('settings/blocks/add/', views.settings_block_add, name='settings_block_add'),
     path('settings/blocks/<int:block_id>/deactivate/', views.settings_block_deactivate, name='settings_block_deactivate'),
+    # NSN Sources + supplier leads (prospects that are not in the supplier directory)
+    path('nsn/', views.nsn_sources, name='nsn_sources'),
+    path('nsn/hide/', views.nsn_hide_cage, name='nsn_hide_cage'),
+    path('nsn/hidden/', views.nsn_hidden_cages, name='nsn_hidden_cages'),
+    path('nsn/hidden/<int:exclusion_id>/restore/', views.nsn_restore_cage, name='nsn_restore_cage'),
+    path('nsn/<str:nsn13>/panel/<str:panel>/', views.nsn_sources_panel, name='nsn_sources_panel'),
+    path('leads/', views.leads, name='leads'),
+    path('leads/<str:cage>/drawer/', views.lead_drawer, name='lead_drawer'),
+    path('leads/<str:cage>/save/', views.lead_save, name='lead_save'),
+    path('leads/<str:cage>/contacts/save/', views.lead_contact_save, name='lead_contact_save'),
+    path('leads/<str:cage>/contacts/<int:contact_id>/remove/', views.lead_contact_remove, name='lead_contact_remove'),
+    path('leads/<str:cage>/activity/', views.lead_activity_add, name='lead_activity_add'),
     path('research/', research_views.supplier_research, name='supplier_research'),
     path(
         'research/<str:cage>/export/',

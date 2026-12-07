@@ -1,0 +1,85 @@
+{% extends "quote/base.html" %}
+{% load static %}
+
+{% block content %}
+<div class="page-heading mb-4">
+  <div>
+    <h1 class="page-title">NSN Sources</h1>
+    <p class="page-subtitle">Every company that can plausibly supply an NSN: approved sources, past awardees and the DLA catalog. Record what you learn on the lead so the next rep starts from it.</p>
+  </div>
+</div>
+
+<div class="card mb-4">
+  <div class="card-body">
+    <form method="get" action="{% url 'quote:nsn_sources' %}" class="row g-3 align-items-end">
+      <div class="col-12 col-sm-8 col-lg-4">
+        <label for="{{ form.nsn.id_for_label }}" class="form-label">{{ form.nsn.label }}</label>
+        <div class="input-group">
+          {{ form.nsn }}
+          <button type="submit" class="btn btn-primary">Find sources</button>
+        </div>
+        {% if form.nsn.errors %}
+          <div class="invalid-feedback d-block">{{ form.nsn.errors.0 }}</div>
+        {% endif %}
+      </div>
+      {% if sol %}<input type="hidden" name="sol" value="{{ sol }}">{% endif %}
+      <div class="col-auto ms-auto">
+        <a href="{% url 'quote:nsn_hidden_cages' %}" class="btn btn-link">Hidden companies</a>
+        <a href="{% url 'quote:leads' %}" class="btn btn-link">Leads</a>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="nsnSourcesRoot" data-page="nsn">
+{% if nsn %}
+<div class="d-flex flex-wrap align-items-center gap-3 mb-3">
+  <h2 class="h3 mb-0 font-monospace">{{ nsn_display }}</h2>
+  {% if sol %}<span class="badge bg-body-secondary text-body border fw-normal">From {{ sol }}</span>{% endif %}
+</div>
+
+{% for key, title, url in panels %}
+<div class="card mb-4">
+  <div class="card-header"><strong>{{ title }}</strong></div>
+  <div class="card-body">
+    <div data-panel-url="{{ url }}" data-panel-key="{{ key }}">
+      <div class="text-center text-body-secondary py-3">
+        <div class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></div>
+        Loading…
+      </div>
+    </div>
+  </div>
+</div>
+{% endfor %}
+
+<div class="modal fade" id="nsnHideModal" tabindex="-1" aria-labelledby="nsnHideModalLabel" aria-hidden="true">
+  <div class="modal-dialog">
+    <form class="modal-content" method="post" action="{% url 'quote:nsn_hide_cage' %}" data-hide-form>
+      {% csrf_token %}
+      <input type="hidden" name="cage" value="">
+      <div class="modal-header">
+        <h5 class="modal-title" id="nsnHideModalLabel">Hide <span data-hide-label></span></h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small text-body-secondary">Hides this company's DLA-catalog-only rows on every NSN. Approved sources and awardees always show. A superuser can restore it from <em>Hidden companies</em>.</p>
+        <label for="nsnHideReason" class="form-label">Why? <span class="text-danger">*</span></label>
+        <input type="text" class="form-control" id="nsnHideReason" name="reason" maxlength="255" required>
+        <div class="invalid-feedback d-block" data-error-for="reason"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-danger">Hide company</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endif %}
+{% include "quote/leads/_drawer_shell.html" %}
+</div>
+{% endblock content %}
+
+{% block extra_js %}
+{{ block.super }}
+<script src="{% static 'quote/js/nsn-sources.js' %}"></script>
+{% endblock extra_js %}

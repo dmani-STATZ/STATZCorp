@@ -81,6 +81,14 @@ Functional spec and the two approved UI mockups live in `quote/docs/`:
 | `services/cage_names.py` | Read-only CAGE → name resolver: SAM cache, supplier directory, our CAGEs. Never calls SAM. |
 | `views/cages.py` | `cage_names` — cache-only JSON for the workspace refresh. |
 | `static/quote/js/cage-names.js` | Refreshes unnamed CAGE cells when the workspace tab regains focus. |
+| `models/flis.py` | `QuoteFlisLoad` (`quote_flis_load`, one audit row per `load_flis` run; RUNNING / CURRENT / SUPERSEDED / FAILED, at most one CURRENT by a filtered unique index), `QuoteFlisPart` (`quote_flis_part`), `QuoteFlisCage` (`quote_flis_cage`): the trimmed monthly DLA FLIS snapshot. |
+| `models/leads.py` | `QuoteSupplierLead` (`quote_supplier_lead`), `QuoteLeadContact` (`quote_lead_contact`, soft-removed), `QuoteLeadActivity` (`quote_lead_activity`, append-only), `QuoteCageExclusion` (`quote_cage_exclusion`, soft-deactivated). |
+| `services/flis_codes.py` | CAGE status / RNCC / RNVC labels and the filter sets (inactive statuses, qualifying RNCC + RNVC). |
+| `services/flis_load.py`, `management/commands/load_flis.py` | The monthly FLIS load (the only writer of `quote_flis_*`): zip / CSV streaming, header-by-name, UTF-8 → cp1252 restart, keep / skip rules, preflight, size guard, publish, cleanup. |
+| `services/nsn_sources.py` | Read-only: `build_sources(nsn)` (one row per CAGE, tiers, visibility, same-company hint) and `build_summary(nsn)`. |
+| `services/leads.py` | The only writer of lead and exclusion tables: `get_or_draft`, `save_lead`, `save_contact`, `remove_contact`, `add_activity`, `hide_cage`, `restore_cage`; plus `drawer_data`, `list_leads`, `supplier_create_url`. |
+| `views/nsn_sources.py`, `views/leads.py` | NSN Sources shell / panels / hide / hidden list / restore; Leads page and the lead drawer + its JSON writes. |
+| `static/quote/js/nsn-sources.js` | The one script for both pages: panel loading (60 s abort, Retry, redirect guard), hidden-row toggles, Hide modal, the lead drawer. Templates: `templates/quote/nsn_sources.html`, `nsn_sources/`, `leads/`. |
 | `services/rfq.py` | `queue_rfqs`, `resolve_recipients`, `compose_message`, `pending_groups`, `send_supplier_rfqs`. Sends through `services/outbound.py`. |
 | `services/archival.py` + `tasks/archive_stale_solicitations.py` | 7-day / past-due archival (daily `ScheduledTask`, seeded by `0005`). |
 | `views/solicitations.py`, `views/rfq.py` | Phase 1 screens (orchestration only). |
@@ -91,7 +99,7 @@ Functional spec and the two approved UI mockups live in `quote/docs/`:
 | `services/outbound.py` | The only supplier-mail choke point: `send_supplier_mail`. RFQ Test Mode redirects here. |
 | `views/settings.py`, `templates/quote/settings/` | The Settings page (superuser only). |
 | `templatetags/quote_tags.py`, `templates/quote/includes/test_mode_banner.html` | The Test Mode banner on every Quotes page. Renders nothing when off, and never raises. |
-| `templates/quote/base.html` | App shell (`.app-shell` / `.app-subnav`, shared with `dibbs`). Settings link for superusers; the banner sits above `{% block content %}`. |
+| `templates/quote/base.html` | App shell (`.app-shell` / `.app-subnav`, shared with `dibbs`). Sub-nav groups: Dashboard, Phase 1–4 (the quoting pipeline, in order), then **Research** (Supplier Research, NSN Sources, Leads: tools used at any step, not a pipeline phase), then Settings for superusers. The banner sits above `{% block content %}`. |
 
 ## 5. Data Model Notes
 - Every table has an explicit `quote_` `db_table`. Money: unit prices `Decimal(13,5)`,
@@ -109,6 +117,15 @@ Functional spec and the two approved UI mockups live in `quote/docs/`:
 - `QuoteBid.line` is OneToOne → Split-CLIN is native; Combined mode shares `clin_group`.
 - `BidOutcome.award_unit_price` is **derived** (`award_total_price / award_quantity`);
   DIBBS publishes neither quantity nor unit price. Always label it derived.
+- **Leads are not suppliers.** `QuoteSupplierLead` / `QuoteLeadContact` / `QuoteLeadActivity` hold prospects that
+  are not in `suppliers.Supplier`. No FK to `Supplier` and no stored "promoted" flag: "in the directory" is derived on
+  every read from a `Supplier` with the same `cage_code`. No FK into `dibbs` either (an FK would block dibbs'
+  import-batch delete); activity NSN / SOL number are plain strings. None of these set `dibbs_disposable`.
+  `last_activity_at` is service-written on every lead write. `QuoteLeadActivity` refuses updates and deletes.
+- **`QuoteCageExclusion`** is one row per CAGE (unique), soft-deactivated by a superuser. `created_by` is nullable only
+  because `0017` seeds four rows with no user ("System" in the UI).
+- **FLIS snapshot.** Only the CURRENT `QuoteFlisLoad` is ever read. NIINs are zero-padded text, never ints. Part rows
+  are deduped on (NIIN, part number, CAGE); one `QuoteFlisCage` per (load, CAGE).
 
 ## 6. Request / User Flow
 **Phase 1 (built):**
@@ -438,6 +455,38 @@ precedence); reconciliation never calls the SAM API.
 4. **System status** is read-only (TypeSafe on/off and whether its key is set, the Anthropic
    budget balance, the background worker and the two quote tasks). Each line fails on its own.
 
+**NSN Sources and Leads (built) — `/quote/nsn/`, `/quote/leads/`:**
+1. A rep types an NSN (bare or hyphenated) or clicks **Find sources** on a workspace line (opens the named tab
+   `statz_nsn`, carries the SOL number). The shell validates and renders two panels that load independently:
+   **Summary** (item name from the newest `SolicitationLine`, open SOLs linking to their workspaces, counts per tier,
+   NSN dossier link when a `products.Nsn` row exists, "DLA catalog data as of", a warning when no FLIS load is
+   CURRENT or the NIIN is not in it) and **Sources**.
+2. **Sources** is one row per CAGE built from approved sources (current = present in this NSN's highest
+   `import_batch_id`; otherwise "no longer listed" with that CAGE's latest batch `import_date`), deduped non-faux
+   awards (count + latest posted date), the CURRENT FLIS part rows for the NIIN, plus directory / lead / exclusion
+   / our-CAGE state. Name precedence: SAM cache, directory, FLIS company (`cage_names.nsn_sources_display`; the AS
+   file's `company_name` is ignored). Order: approved source → awarded (more first) → no longer listed → catalog only;
+   by name inside a tier; our CAGEs last. Rows sharing ZIP-5 + the first 8 alphanumerics of the FLIS name get "Same
+   company as …" (never merged).
+3. **Visibility.** Approved-source and awarded rows always show (status badge when the CAGE status is not A).
+   A catalog-only row shows only with no active exclusion, a status outside E F H N P R, a part with RNVC 2 and
+   RNCC 1 / 3 / 5 (same part), and a US or blank country. Otherwise it is hidden with one reason, checked in that
+   order: `Hidden by <user>: <reason>` · `Inactive company (…)` · `Reference type (… / …)` · `Outside the US (…)`.
+   "Show N hidden catalog references" reveals the first three kinds; "Show foreign catalog references" the last.
+   **Hide** (reason required, any Quotes user) writes a `QuoteCageExclusion`; **Hidden companies**
+   (`/quote/nsn/hidden/`) lists them and superusers **Restore**.
+4. **Lead drawer** (one `offcanvas-end` fragment for both pages). Opening it writes nothing: an unknown CAGE gets an
+   unsaved draft prefilled from FLIS. **Start lead** saves it. Then contacts (add / edit / soft remove), an activity
+   log (Call / Email / Web form / Note, newest first, NSN + SOL prefilled from the page) and status changes (each
+   logged as `Status: A → B`). A directory CAGE shows a banner linking the supplier and listing the lead's contacts
+   to carry over; with no lead there is no lead form (a POST answers 409 "Already in the directory"). An existing
+   lead stays editable after the supplier is created.
+5. **Promotion is manual.** **Add to directory** (only when no `Supplier` has the CAGE) opens the existing supplier
+   create page prefilled with name, CAGE, website, phone and email (general email, else the first active Sales
+   contact's). Promote when you need to send an RFQ or log a quote: both require a directory supplier.
+6. **Leads page**: CAGE, company, status, in directory (derived), active contacts, last activity, next follow-up;
+   filters status, follow-up due, search (CAGE / company / active contact name, email, phone). Rows open the drawer.
+
 ## 7. Templates and UI
 - Bootstrap 5.3.3 (Spacelab) from the global base. New classes go in
   `static/css/app-core.css`. No new CSS files, no Tailwind, no CDN tags.
@@ -544,6 +593,17 @@ precedence); reconciliation never calls the SAM API.
 | `quote:packhouse_record_reply` | `/quote/packhouse/reply/<rfq_id>/` | POST: `total` or `unit`, `lead_days`, `notes`, `email_id` → JSON |
 | `quote:attachment_view` | `/quote/mailbox/attachments/<id>/view/` | inline PDF / PNG / JPEG / GIF / WebP for the viewer; type from the bytes, else 415; `X-Frame-Options: SAMEORIGIN` (site default is DENY) |
 | `quote:attachment_download` | `/quote/mailbox/attachments/<id>/` | always `octet-stream` + `nosniff`, except verified PDFs inline |
+| `quote:nsn_sources` | `/quote/nsn/?nsn=&sol=` | GET shell, no service calls; invalid NSN → inline error, no panels |
+| `quote:nsn_sources_panel` | `/quote/nsn/<nsn13>/panel/<panel>/` | GET fragment: `summary` / `sources` (`?sol=` passed to drawer links); 503 while the FLIS snapshot is being replaced |
+| `quote:nsn_hide_cage` | `/quote/nsn/hide/` | POST `cage`, `reason` → JSON `{ok, cage, reason, hidden_by}` / 400 `{ok:false, errors}` |
+| `quote:nsn_hidden_cages` | `/quote/nsn/hidden/` | GET exclusion list |
+| `quote:nsn_restore_cage` | `/quote/nsn/hidden/<id>/restore/` | POST, superuser else 403; redirects to the list |
+| `quote:leads` | `/quote/leads/?status=&q=&due=1&open=<cage>` | Leads page (`open` opens that drawer) |
+| `quote:lead_drawer` | `/quote/leads/<cage>/drawer/?nsn=&sol=` | XHR fragment; a direct visit redirects to `leads?open=<cage>` |
+| `quote:lead_save` | `/quote/leads/<cage>/save/` | POST → `{ok, html}` / 400 `{ok:false, errors}` / 409 (`Already in the directory`, or a simultaneous create) |
+| `quote:lead_contact_save` | `/quote/leads/<cage>/contacts/save/` | POST, optional `contact_id`; 404 unknown lead / other lead's contact |
+| `quote:lead_contact_remove` | `/quote/leads/<cage>/contacts/<id>/remove/` | POST, soft remove |
+| `quote:lead_activity_add` | `/quote/leads/<cage>/activity/` | POST `kind` (CALL / EMAIL / WEB_FORM / NOTE), `summary`, optional `contact_id`, `nsn`, `sol_number` |
 
 ## 12a. Supplier Research
 One server-rendered page for sales reps to research any CAGE: STATZ supplier match (link to
@@ -619,6 +679,21 @@ Access matches the rest of Quotes: `@login_required` plus middleware `AppPermiss
 - `archive_stale_solicitations` (daily, run_order 9) — `quote/tasks/`, seeded by `0005`.
 - `reconcile_bid_outcomes` (hourly, run_order 10) — seeded by `0007`.
 - Mailbox sync is on demand (**Check for new mail**); no poller.
+- **DLA FLIS load — monthly, by hand.** Download `Reference.zip` (contains `V_FLIS_PART.CSV`) and `CAGE.zip`
+  (contains `P_CAGE.CSV`) from DLA PUB LOG, upload both to `/home` on the App Service, then in Azure SSH from the
+  directory holding `manage.py`:
+  ```sh
+  python manage.py load_flis --part /home/Reference.zip --cage /home/CAGE.zip --by "Operator Name" --dry-run
+  python manage.py load_flis --part /home/Reference.zip --cage /home/CAGE.zip --by "Operator Name"
+  ```
+  `--dry-run` reads both files and prints every count; it writes nothing (no load row). The real run checks both
+  headers, preflights both files (no write until both pass), streams zip members (never extracted), inserts in
+  chunks of 200, flips CURRENT in one short transaction, then deletes the superseded snapshot's rows. Any failure
+  before the flip marks the load FAILED, removes its rows and leaves the previous CURRENT untouched; the page keeps
+  working from it. If only the post-flip cleanup fails the new load stays CURRENT and the leftovers are removed by
+  the next successful run. More than 5,000,000 kept part rows aborts before writing (don't raise the limit). A
+  process killed mid-load leaves a RUNNING row that readers ignore; mark it FAILED by hand. Load rows are kept as
+  the audit trail.
 
 ## 14a. Demo Data (dev only)
 `python manage.py seed_quote_demo` seeds ten solicitations across every stage
@@ -693,6 +768,10 @@ Run `python manage.py test quote dibbs`.
 - `0012_email_scan` — `QuoteEmailScan` (`quote_email_scan`). Additive only.
 - `0013_settings_and_test_mode` — `QuoteSetting`, `QuoteSettingChange`, `QuoteTestSend`. Additive
   only; no seed. A missing settings row means the registry default.
+- `0016_nsn_sources_and_leads` — `QuoteFlisLoad` (+ filtered unique "one CURRENT"), `QuoteFlisPart`,
+  `QuoteFlisCage`, `QuoteCageExclusion`, `QuoteSupplierLead`, `QuoteLeadContact`, `QuoteLeadActivity`. Additive only.
+- `0017_seed_cage_exclusions` — seeds `80205`, `0U583` (standards bodies), `19200`, `98752` (government
+  activities) with no user. Reverse removes only rows still untouched since the seed.
 - `products/migrations/0005` added the NSN dimension provenance fields.
 
 ## 17. Known Gaps
@@ -782,6 +861,18 @@ Run `python manage.py test quote dibbs`.
    of them to the test inbox. Background email scanning is gated by the Settings **Email scanning**
    switch (superuser); the mailbox Scan quote button uses the worker row only and does not depend on
    that switch.
+28. NSN Sources reads only local data: approved sources, awards, the monthly FLIS snapshot. Lead phone / email come from
+   reps, never SAM (the page makes no SAM calls). Approved-source / catalog rows are still not a queue match source
+   (Gap #7 stands).
+29. FLIS is a monthly snapshot and only as fresh as the last `load_flis`. A CAGE seen only in a faux award is not
+   kept. A catalog part row longer than its column fails the load in preflight instead of truncating; widen the
+   column if real data proves it short.
+30. Approved-source rows with no import batch (their batch was deleted) count as "no longer listed, date unknown".
+31. Not exercised on SQL Server yet: the filtered unique index on `quote_flis_load.status` (one CURRENT), the
+   5,000,000-row guard and memory use with the full ~16M-row part file (the preflight keeps a dedupe set of kept
+   keys), PK-range cleanup deletes, and `select_for_update` on lead writes. Run a `--dry-run` with the real files
+   first.
+32. Lead contacts are not copied into `suppliers.Contact` on promotion: the drawer lists them for the rep to re-enter.
 
 ## 20. CSS
 Three files repo-wide: `theme-vars.css`, `app-core.css` (shared `.app-shell` /

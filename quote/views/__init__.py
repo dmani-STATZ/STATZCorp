@@ -19,6 +19,8 @@ from .capabilities import (
     capability_supplier,
 )
 from .dashboard import dashboard
+from .leads import lead_activity_add, lead_contact_remove, lead_contact_save, lead_drawer, lead_save, leads
+from .nsn_sources import nsn_hidden_cages, nsn_hide_cage, nsn_restore_cage, nsn_sources, nsn_sources_panel
 from .email_scan import email_block, email_release, scan_email, scan_prefill
 from .our_bids import our_bids, outcome_detail, reconcile_now
 from .mailbox import (
@@ -123,4 +125,15 @@ __all__ = [
     'solicitation_workspace',
     'supplier_search',
     'walk_next',
+    'lead_activity_add',
+    'lead_contact_remove',
+    'lead_contact_save',
+    'lead_drawer',
+    'lead_save',
+    'leads',
+    'nsn_hidden_cages',
+    'nsn_hide_cage',
+    'nsn_restore_cage',
+    'nsn_sources',
+    'nsn_sources_panel',
 ]
