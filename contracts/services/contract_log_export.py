@@ -12,8 +12,16 @@ from django.db.models import Subquery, OuterRef, Sum, Count
 from ..models import Clin, ClinSplit
 
 
-def build_export_queryset(company, filters_dict):
-    """Return the materialized, filtered, annotated Clin list for a Contract Log export."""
+XLSX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+
+
+def build_export_queryset(company, filters_dict, limit=None):
+    """Return the materialized, filtered, annotated Clin list for a Contract Log export.
+
+    Filters are applied before any slicing. When ``limit`` is given, at most
+    ``limit + 1`` rows are fetched so the caller can detect an over-limit result
+    without loading the whole company log.
+    """
     # Imported here (not at module load) to avoid a circular import: contract_log_views
     # imports generate_contract_log_xlsx from this module for the synchronous export view.
     from ..views.contract_log_views import _apply_log_filters
@@ -50,17 +58,30 @@ def build_export_queryset(company, filters_dict):
     ).order_by('contract__award_date', 'contract__po_number', 'item_number')
 
     clins = _apply_log_filters(clins, filters_dict, company)
+    if limit is not None:
+        clins = clins[:limit + 1]
     return list(clins)
 
 
-def generate_contract_log_xlsx(company, filters_dict):
-    """Build the Contract Log XLSX workbook and return (file_bytes, row_count)."""
+def generate_contract_log_xlsx(company, filters_dict, max_rows=None):
+    """Build the Contract Log XLSX workbook and return (file_bytes, row_count).
+
+    When ``max_rows`` is given and more than ``max_rows`` CLINs match the
+    filters, returns ``None`` without building a workbook so the caller can
+    queue a background job instead.
+    """
+    clins = build_export_queryset(company, filters_dict, limit=max_rows)
+    if max_rows is not None and len(clins) > max_rows:
+        return None
+    return _build_workbook(company, clins), len(clins)
+
+
+def _build_workbook(company, clins):
+    """Render the given CLIN rows into Contract Log XLSX bytes."""
     from openpyxl import Workbook
     from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
     from openpyxl.utils import get_column_letter
     from datetime import datetime
-
-    clins = build_export_queryset(company, filters_dict)
 
     wb = Workbook()
     ws = wb.active
@@ -198,4 +219,4 @@ def generate_contract_log_xlsx(company, filters_dict):
     wb.save(buff)
     buff.seek(0)
 
-    return buff.getvalue(), len(clins)
+    return buff.getvalue()

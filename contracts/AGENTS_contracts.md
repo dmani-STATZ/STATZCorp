@@ -161,6 +161,7 @@ This file defines safe-edit guidance for AI coding agents and future developers 
 ### Before changing exports/reports
 - `contracts/utils/excel_utils.py` — wraps openpyxl with a lazy-import pattern to avoid NumPy conflicts; do not add direct `import openpyxl` elsewhere in the app
 - `contracts/views/contract_log_views.py` — export logic reads CLIN fields by name; field renames here must be propagated
+- Contract Log grid, CSV/XLSX exports and the Export button (`request_contract_log_export`) all take filters through `_applied_log_filters()` (keys in `LOG_FILTER_KEYS`; never `page`/`per_page`). A new sidebar filter must be added there and in `_apply_log_filters()`. The Export button returns the XLSX directly up to `INTERACTIVE_EXPORT_MAX_ROWS` matching CLINs and queues a `ContractLogExportJob` above that. Direct XLSX responses carry `X-Export-Row-Count` (the button shows it); export overlay cleanup lives only in `exportContractLog()`'s `finish()`. Tests: `contracts/tests/test_contract_log_export.py`.
 - `contracts/views/folder_tracking_views.py` — Excel export maps `FolderTracking` field names directly to column headers
 
 ### Before changing permissions/security logic

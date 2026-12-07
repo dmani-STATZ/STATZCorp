@@ -276,7 +276,9 @@
                 </button>
 
                 <!-- Export Button -->
-                <button id="exportBtn" class="btn-primary flex items-center text-sm">
+                <button id="exportBtn" class="btn-primary flex items-center text-sm"
+                        data-export-url="{% url 'contracts:request_contract_log_export' %}{% if export_query_string %}?{{ export_query_string }}{% endif %}"
+                        data-total-count="{{ export_total_count }}">
                     <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
                     </svg>
@@ -342,15 +344,18 @@
                         {{ clin.contract.idiq_contract.contract_number|default:'' }}
                     </td>
                     <td class="px-2 py-1 whitespace-nowrap text-sm text-gray-900">
+                        {% if clin.contract %}
                         <a href="{% url 'contracts:contract_management' clin.contract.id %}"
                            class="text-blue-600 hover:text-blue-800">
                             {{ clin.contract.contract_number }}
                         </a>
+                        {% endif %}
                     </td>
                     <td class="px-1.5 py-1">{{ clin.contract.buyer.description }}</td>
                     <td class="px-1.5 py-1">{{ clin.contract.contract_type.description }}</td>
                     <td class="px-1.5 py-1">{{ clin.item_number }}</td>
                     <td class="px-1.5 py-1">
+                        {% if clin.supplier %}
                         <a href="{% url 'suppliers:supplier_detail' clin.supplier.id %}"
                            class="text-blue-600 hover:text-blue-800">
                             {% if clin.supplier.probation %}
@@ -361,15 +366,18 @@
                                 {{ clin.supplier.name }}
                             {% endif %}
                         </a>
+                        {% endif %}
                     </td>
                     <td class="px-1.5 py-1">{{ clin.supplier.cage_code|default:"" }}</td>
                     <td class="px-1.5 py-1">{{ clin.contract.award_date|date:"m/d/Y"|default:"-" }}</td>
                     <td class="px-1.5 py-1">{{ clin.contract_status_text|default:"" }}</td>
                     <td class="px-1.5 py-1">
+                        {% if clin.nsn %}
                         <a href="{% url 'contracts:nsn_edit' clin.nsn.id %}"
                            class="text-blue-600 hover:text-blue-800">
                            {{ clin.nsn.nsn_code|default:"" }}
                         </a>
+                        {% endif %}
                     </td>
                     <td class="px-1.5 py-1">{{ clin.nsn.description|default:"" }}</td>
                     <td class="px-1.5 py-1">{{ clin.ia|default:"" }}</td>
@@ -623,64 +631,139 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     const EXPORT_POLL_INTERVAL_MS = 4000;
+    const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+    function downloadBlob(blob, filename) {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    const UNEXPECTED_RESPONSE_MSG = 'Unexpected export response — please refresh the page and try again';
+    const JOB_FAILED_MSG = 'The export job failed. Please try again.';
+
+    // Incremented per export; set to null once that export starts cleaning up so
+    // late async work (e.g. the timing-history fetch) can't touch the UI afterwards.
+    let exportAttemptSeq = 0;
+    let activeExportAttempt = null;
+
+    async function showRecentTimings(numRows, attempt) {
+        // Informational only — never blocks or fails the export.
+        try {
+            const estimateData = await getExportEstimate(numRows);
+            if (attempt !== activeExportAttempt) return;
+            if (estimateData && estimateData.recent_timings && estimateData.recent_timings.length) {
+                document.getElementById('recentExports').innerHTML = estimateData.recent_timings.map(t =>
+                    `<li>${t.row_count} rows in ${Number(t.export_time).toFixed(1)}s (${formatDateTime(t.timestamp)})</li>`
+                ).join('');
+                document.getElementById('exportStats').classList.remove('hidden');
+            }
+        } catch (e) { /* ignore */ }
+    }
 
     async function exportContractLog() {
+        if (exportBtn.disabled) return;
         const startTime = performance.now();
         const loadingOverlay = document.getElementById('loadingOverlay');
         const exportStats   = document.getElementById('exportStats');
-        const recentExports = document.getElementById('recentExports');
         const exportTime    = document.getElementById('exportTime');
 
-        loadingOverlay.classList.remove('hidden');
-        exportTime.textContent = '';
-        exportStats.classList.add('hidden');
-        updateExportProgress(5, 'Queuing export...');
+        const attempt = ++exportAttemptSeq;
+        activeExportAttempt = attempt;
 
-        try {
-            const rowCount = document.querySelector('.text-sm.text-black')?.textContent.match(/of\s+([\d,]+)\s+results/)?.[1]?.replace(/,/g, '') || '0';
-            const numRows  = parseInt(rowCount);
-
-            const estimateData = await getExportEstimate(numRows);
-            if (estimateData && estimateData.recent_timings && estimateData.recent_timings.length) {
-                recentExports.innerHTML = estimateData.recent_timings.map(t =>
-                    `<li>${t.row_count} rows in ${t.export_time.toFixed(1)}s (${formatDateTime(t.timestamp)})</li>`
-                ).join('');
-                exportStats.classList.remove('hidden');
-            }
-
-            const requestResponse = await fetch(
-                '{% url "contracts:request_contract_log_export" %}?' + new URLSearchParams(window.location.search),
-                { method: 'POST', headers: { 'X-CSRFToken': getExportCsrfToken() } }
-            );
-            if (!requestResponse.ok) throw new Error('Could not queue export');
-            const { job_id } = await requestResponse.json();
-
-            updateExportProgress(15, 'Queued — waiting for the export job...');
-
-            await pollExportJob(job_id, startTime);
-        } catch (error) {
-            console.error('Export failed:', error);
-            updateExportProgress(100, 'Export failed');
-            exportTime.textContent = 'An error occurred while queuing the export';
+        // Sole owner of overlay dismissal and re-enabling the button.
+        function finish(delayMs) {
+            if (activeExportAttempt === attempt) activeExportAttempt = null;
             setTimeout(() => {
                 loadingOverlay.classList.add('hidden');
                 exportStats.classList.add('hidden');
-            }, 2500);
+                exportBtn.disabled = false;
+            }, delayMs);
+        }
+
+        exportBtn.disabled = true;
+        loadingOverlay.classList.remove('hidden');
+        exportTime.textContent = '';
+        exportStats.classList.add('hidden');
+        updateExportProgress(5, 'Preparing export...');
+
+        // Filters come from the server-rendered applied filters, not the sidebar's unsaved state.
+        const exportUrl = exportBtn.dataset.exportUrl;
+        const numRows   = parseInt(exportBtn.dataset.totalCount || '0', 10) || 0;
+        showRecentTimings(numRows, attempt);
+
+        try {
+            const response = await fetch(exportUrl, {
+                method: 'POST',
+                headers: { 'X-CSRFToken': getExportCsrfToken() },
+                credentials: 'same-origin',
+            });
+            if (!response.ok) throw new Error(`Export request failed (HTTP ${response.status})`);
+            const contentType = (response.headers.get('Content-Type') || '').toLowerCase();
+
+            if (contentType.startsWith(XLSX_MIME)) {
+                // Server reports the rows actually written; the page count may be stale.
+                const headerCount = response.headers.get('X-Export-Row-Count');
+                const parsedCount = headerCount === null ? NaN : parseInt(headerCount, 10);
+                const exportedRows = Number.isNaN(parsedCount) ? numRows : parsedCount;
+                const blob = await response.blob();
+                downloadBlob(blob, 'contract_log.xlsx');
+                const duration = ((performance.now() - startTime) / 1000).toFixed(1);
+                updateExportProgress(100, 'Export ready — downloading...');
+                exportTime.textContent = `${exportedRows} rows, ready in ${duration} seconds`;
+                finish(1500);
+                return;
+            }
+
+            if (contentType.startsWith('application/json')) {
+                let data;
+                try {
+                    data = await response.json();
+                } catch (e) {
+                    throw new Error(UNEXPECTED_RESPONSE_MSG);
+                }
+                if (!data || !data.job_id) throw new Error(UNEXPECTED_RESPONSE_MSG);
+                updateExportProgress(15, 'Large export queued — waiting for the export job...');
+                await pollExportJob(data.job_id, startTime);
+                finish(2000);
+                return;
+            }
+
+            // e.g. an HTML login page after the session expired
+            throw new Error(UNEXPECTED_RESPONSE_MSG);
+        } catch (error) {
+            console.error('Export failed:', error);
+            updateExportProgress(100, 'Export failed');
+            exportTime.textContent = error && error.message ? error.message : 'An error occurred during the export';
+            finish(3000);
         }
     }
 
+    // Resolves once the job is done and its download has started; rejects once on failure.
+    // Never hides the overlay itself — exportContractLog()'s finish() does that.
     function pollExportJob(jobId, startTime) {
-        const loadingOverlay = document.getElementById('loadingOverlay');
-        const exportStats    = document.getElementById('exportStats');
         const exportTime     = document.getElementById('exportTime');
         const statusUrlBase  = '{% url "contracts:contract_log_export_status" job_id=999999 %}'.replace('999999', jobId);
 
         return new Promise((resolve, reject) => {
             async function poll() {
                 try {
-                    const r = await fetch(statusUrlBase);
+                    const r = await fetch(statusUrlBase, { credentials: 'same-origin' });
                     if (!r.ok) throw new Error('Lost track of the export job');
-                    const data = await r.json();
+                    const contentType = (r.headers.get('Content-Type') || '').toLowerCase();
+                    // e.g. an HTML login page after the session expired mid-poll
+                    if (!contentType.startsWith('application/json')) throw new Error(UNEXPECTED_RESPONSE_MSG);
+                    let data;
+                    try {
+                        data = await r.json();
+                    } catch (e) {
+                        throw new Error('Could not read the export status — please refresh the page and try again');
+                    }
 
                     if (data.status === 'pending') {
                         updateExportProgress(25, 'Queued — waiting for the export job...');
@@ -695,20 +778,11 @@ document.addEventListener('DOMContentLoaded', function () {
 
                         const downloadUrlBase = '{% url "contracts:download_contract_log_export" job_id=999999 %}'.replace('999999', jobId);
                         window.location.href = downloadUrlBase;
-
-                        setTimeout(() => {
-                            loadingOverlay.classList.add('hidden');
-                            exportStats.classList.add('hidden');
-                        }, 2000);
                         resolve();
                     } else if (data.status === 'failed') {
-                        updateExportProgress(100, 'Export failed');
-                        exportTime.textContent = data.error_message || 'The export job failed. Please try again.';
-                        setTimeout(() => {
-                            loadingOverlay.classList.add('hidden');
-                            exportStats.classList.add('hidden');
-                        }, 3000);
-                        reject(new Error(data.error_message || 'Export failed'));
+                        // error_message holds the worker's traceback — log it, don't show it.
+                        console.error('Export job failed:', data.error_message);
+                        reject(new Error(JOB_FAILED_MSG));
                     } else {
                         setTimeout(poll, EXPORT_POLL_INTERVAL_MS);
                     }
