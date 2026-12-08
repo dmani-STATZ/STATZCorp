@@ -2,8 +2,9 @@
 
 Status: **P0 + Demo B (Phase 2 Shadow, supplier quotes) built 2026-12-08**: `/quote/agent/`,
 `services/agent.py`, task `run_quote_agent`, migrations 0018–0019. How it works: `CONTEXT_quote.md` §6
-"Quote Agent". Rules: `AGENTS_quote.md` "Quote Agent". Still to build: packhouse replies, Demo A (Phase 1
-RFQs + the hand-entered team baseline), Live mode.
+"Quote Agent". Rules: `AGENTS_quote.md` "Quote Agent". Demo A (Phase 1 RFQs + the hand-entered team
+baseline) built the same day: `/quote/agent/rfqs/`, `services/agent_rfq.py`, migration 0020. It's
+deterministic (no AI) and sends nothing. Still to build: packhouse replies, Live mode.
 
 Differences from the plan below, as built: Demo B needs **no extra Claude call**. The existing email scan
 reads the email; the agent matches and checks in code, so its only AI cost is the scan. There's no

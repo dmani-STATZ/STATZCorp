@@ -1,4 +1,16 @@
-from .agent import agent_export, agent_page, agent_proposal, agent_rate, agent_toggle
+from .agent import (
+    agent_export,
+    agent_page,
+    agent_proposal,
+    agent_rate,
+    agent_rfq_baseline,
+    agent_rfq_export,
+    agent_rfq_page,
+    agent_rfq_plan,
+    agent_rfq_rate,
+    agent_rfq_toggle,
+    agent_toggle,
+)
 from .cages import cage_names
 from .bids import (
     bid_board,
@@ -67,6 +79,12 @@ __all__ = [
     'agent_page',
     'agent_proposal',
     'agent_rate',
+    'agent_rfq_baseline',
+    'agent_rfq_export',
+    'agent_rfq_page',
+    'agent_rfq_plan',
+    'agent_rfq_rate',
+    'agent_rfq_toggle',
     'agent_toggle',
     'capabilities',
     'capability_export',

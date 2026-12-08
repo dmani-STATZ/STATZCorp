@@ -1,0 +1,279 @@
+{% extends "quote/base.html" %}
+
+{% block content %}
+{% include "quote/agent/_tabs.html" %}
+<div class="row-between flex-wrap mb-3">
+  <div>
+    <h1 class="h4 mb-0">RFQs it would send <span class="badge bg-body-secondary text-body border align-middle">Shadow mode</span></h1>
+    <div class="text-body-secondary small">
+      For each new solicitation the agent picks the suppliers it would send an RFQ to and drafts the email.
+      <strong>Nothing is sent</strong>, and nothing goes into the RFQ Queue.
+    </div>
+  </div>
+  <div class="d-flex flex-wrap gap-2 align-items-center">
+    <div class="quote-time-selector" role="group" aria-label="Date range">
+      {% for d in day_choices %}
+      <a class="quote-time-pill {% if d == days %}active{% endif %}" href="?days={{ d }}">{% if d == 1 %}Today{% else %}{{ d }} days{% endif %}</a>
+      {% endfor %}
+    </div>
+    <a class="btn btn-outline-brand btn-sm" href="{% url 'quote:agent_rfq_export' %}?days={{ days }}">
+      <i class="bi bi-download"></i> Export CSV
+    </a>
+  </div>
+</div>
+
+<div class="row g-3 mb-3">
+  <div class="col-lg-7">
+    <div class="card card-padded h-100">
+      <div class="row-between flex-wrap gap-3">
+        <div>
+          <div class="fw-semibold">
+            {% if status.agent_rfq_enabled %}
+              <span class="badge text-bg-success">On</span> Working new solicitations
+              {% if status.cutoff %}<span class="text-body-secondary small">imported since {{ status.cutoff|date:"M j" }}</span>{% endif %}
+            {% else %}
+              <span class="badge text-bg-secondary">Off</span> The RFQ agent is off
+            {% endif %}
+          </div>
+          <div class="small text-body-secondary mt-1">
+            {% if status.last_run %}
+              Last run {{ status.last_run.started_at|timesince }} ago: {{ status.last_run.proposals_created }}
+              solicitation{{ status.last_run.proposals_created|pluralize }} planned{% if status.last_run.errors %}, <span class="text-danger">{{ status.last_run.errors }} error{{ status.last_run.errors|pluralize }}</span>{% endif %}.
+            {% else %}It hasn't done any work yet.{% endif %}
+            {% if status.backlog %} {{ status.backlog }} solicitation{{ status.backlog|pluralize }} waiting (it works about 300 every 5 minutes).{% endif %}
+            {% if status.task and not status.task.is_enabled %}<span class="text-danger">The run_quote_agent task is disabled.</span>{% endif %}
+          </div>
+          <div class="small text-body-secondary mt-1">Costs nothing to run: no AI calls, just the data already in the app.</div>
+        </div>
+        <form method="post" action="{% url 'quote:agent_rfq_toggle' %}" class="m-0">
+          {% csrf_token %}
+          <input type="hidden" name="days" value="{{ days }}">
+          {% if status.agent_rfq_enabled %}
+            <input type="hidden" name="on" value="0">
+            <button class="btn btn-outline-danger" type="submit"><i class="bi bi-stop-circle"></i> Turn it off</button>
+          {% else %}
+            <input type="hidden" name="on" value="1">
+            <button class="btn btn-primary" type="submit"><i class="bi bi-play-circle"></i> Turn it on</button>
+          {% endif %}
+        </form>
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-5">
+    <div class="card card-padded h-100">
+      <div class="fw-semibold small mb-2">The team's numbers (from the quoting tool, typed in)</div>
+      <form method="post" action="{% url 'quote:agent_rfq_baseline' %}" class="row g-2 align-items-end">
+        {% csrf_token %}
+        <input type="hidden" name="days" value="{{ days }}">
+        <div class="col-4">
+          <label class="label" for="baselineDay">Day</label>
+          <input type="date" class="form-control form-control-sm" id="baselineDay" name="day" value="{{ today|date:'Y-m-d' }}" max="{{ today|date:'Y-m-d' }}" required>
+        </div>
+        <div class="col-3">
+          <label class="label" for="baselineRfqs">RFQs sent</label>
+          <input type="number" min="0" class="form-control form-control-sm" id="baselineRfqs" name="team_rfqs" required>
+        </div>
+        <div class="col-3">
+          <label class="label" for="baselineSols">SOLs worked</label>
+          <input type="number" min="0" class="form-control form-control-sm" id="baselineSols" name="team_sols">
+        </div>
+        <div class="col-2"><button class="btn btn-outline-brand btn-sm w-100" type="submit">Save</button></div>
+        <div class="col-12">
+          <input type="text" maxlength="500" class="form-control form-control-sm" name="note" placeholder="Note (optional), e.g. two reps out">
+        </div>
+      </form>
+      {% if status.recent_baselines %}
+      <div class="small text-body-secondary mt-2">
+        Entered:
+        {% for b in status.recent_baselines %}{{ b.day|date:"M j" }} ({{ b.team_rfqs }}){% if not forloop.last %}, {% endif %}{% endfor %}.
+        Saving a day again replaces it.
+      </div>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+<div class="quote-kpi-row">
+  <div class="quote-kpi">
+    <div class="label">RFQ emails it would send</div>
+    <div class="quote-kpi-value quote-kpi-won">{{ report.emails }}</div>
+    <div class="quote-kpi-sub">About {{ report.emails_per_day }} a day &middot; one email per supplier per day</div>
+  </div>
+  <div class="quote-kpi">
+    <div class="label">The team sent</div>
+    <div class="quote-kpi-value">{% if report.team_days %}{{ report.team_rfqs }}{% else %}—{% endif %}</div>
+    <div class="quote-kpi-sub">
+      {% if report.team_days %}on {{ report.team_days }} day{{ report.team_days|pluralize }} entered; the agent: {{ report.agent_emails_on_team_days }} those days
+      {% else %}Type the team's numbers in above{% endif %}
+    </div>
+  </div>
+  <div class="quote-kpi">
+    <div class="label">Solicitations it would RFQ</div>
+    <div class="quote-kpi-value quote-kpi-rate">{{ report.would_rfq }}</div>
+    <div class="quote-kpi-sub">of {{ report.sols }} new &middot; {{ report.requests }} supplier requests</div>
+  </div>
+  <div class="quote-kpi">
+    <div class="label">Est. value it would chase</div>
+    <div class="quote-kpi-value">${{ report.value|floatformat:"0g" }}</div>
+    <div class="quote-kpi-sub">Qty × DLA's last paid price, where known</div>
+  </div>
+  <div class="quote-kpi">
+    <div class="label">Found without a capability list</div>
+    <div class="quote-kpi-value">{{ report.rescued }}</div>
+    <div class="quote-kpi-sub">Suppliers from approved sources / past awards only</div>
+  </div>
+  <div class="quote-kpi">
+    <div class="label">Skipped</div>
+    <div class="quote-kpi-value quote-kpi-tight">{{ report.skip_no_supplier|add:report.skip_unreachable|add:report.skip_due_soon }}</div>
+    <div class="quote-kpi-sub">{{ report.skip_no_supplier }} no supplier &middot; {{ report.skip_unreachable }} no email &middot; {{ report.skip_due_soon }} due too soon</div>
+  </div>
+</div>
+
+<div class="card card-padded mb-3">
+  <div class="row-between">
+    <h2 class="h6 mb-2">By day the solicitations came in</h2>
+    <span class="small text-body-secondary">
+      Spot-check accuracy: {% if report.accuracy is not None %}<strong>{{ report.accuracy }}%</strong> of {{ report.rated }} checked{% else %}none checked yet{% endif %}
+    </span>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-sm align-middle mb-0">
+      <thead>
+        <tr>
+          <th>Day</th><th class="text-end">New SOLs</th><th class="text-end">Would RFQ</th>
+          <th class="text-end">Supplier requests</th><th class="text-end">RFQ emails</th>
+          <th class="text-end">Team sent</th><th class="text-end">Est. value</th><th class="text-end">Skipped</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for d in report.per_day %}
+        <tr>
+          <td>{{ d.day|date:"D M j" }}</td>
+          <td class="text-end">{{ d.sols }}</td>
+          <td class="text-end">{{ d.would_rfq }}</td>
+          <td class="text-end">{{ d.requests }}</td>
+          <td class="text-end fw-semibold">{{ d.emails }}</td>
+          <td class="text-end">{% if d.baseline %}{{ d.baseline.team_rfqs }}{% if d.baseline.note %} <i class="bi bi-chat-left-text text-body-secondary" title="{{ d.baseline.note }}"></i>{% endif %}{% else %}—{% endif %}</td>
+          <td class="text-end">{% if d.value %}${{ d.value|floatformat:"0g" }}{% else %}—{% endif %}</td>
+          <td class="text-end">{{ d.skipped }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="row-between flex-wrap gap-2 mb-2">
+  <h2 class="h6 mb-0">Solicitations it worked {% if rows|length == 300 %}<span class="small text-body-secondary fw-normal">(newest 300; Export CSV has them all)</span>{% endif %}</h2>
+  <div class="quote-pill-group" id="agentFilter">
+    <button type="button" class="quote-pill active" data-filter="all">All</button>
+    <button type="button" class="quote-pill" data-filter="would_rfq">Would RFQ</button>
+    <button type="button" class="quote-pill" data-filter="rescued">Found without a capability list</button>
+    <button type="button" class="quote-pill" data-filter="skip">Skipped</button>
+    <button type="button" class="quote-pill" data-filter="unrated">Not checked yet</button>
+  </div>
+</div>
+<div class="card mb-3">
+  <div class="table-responsive">
+    <table class="table table-sm table-hover align-middle mb-0">
+      <thead>
+        <tr><th>SOL</th><th>Came in</th><th>Due</th><th>Result</th><th>Suppliers it would RFQ</th><th class="text-end">Est. value</th><th>Check</th><th></th></tr>
+      </thead>
+      <tbody id="agentRows">
+      {% for r in rows %}
+        <tr data-status="{{ r.status }}" data-rescued="{% if r.status == 'would_rfq' and not r.had_capability_match %}1{% else %}0{% endif %}" data-rated="{% if r.rating %}1{% else %}0{% endif %}">
+          <td class="font-monospace small">{{ r.solicitation_number }}</td>
+          <td class="small text-nowrap">{{ r.import_date|date:"M j" }}</td>
+          <td class="small text-nowrap">{{ r.return_by_date|date:"M j"|default:"—" }}</td>
+          <td>
+            {% if r.status == 'would_rfq' %}<span class="badge text-bg-success">{{ r.supplier_count }} supplier{{ r.supplier_count|pluralize }}</span>
+            {% else %}<span class="badge bg-body-secondary text-body border">{{ r.skip_label }}</span>{% endif %}
+          </td>
+          <td class="small">{{ r.supplier_names|default:"—"|truncatechars:90 }}</td>
+          <td class="small text-end">{% if r.est_value %}${{ r.est_value|floatformat:"0g" }}{% else %}—{% endif %}</td>
+          <td class="small" data-rating-cell="{{ r.id }}">{{ r.rating_label|default:"—" }}</td>
+          <td class="text-end"><button type="button" class="btn btn-outline-secondary btn-sm" data-plan="{{ r.id }}">Review</button></td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="8" class="text-center text-body-secondary py-4">
+          Nothing yet for this range. Turn it on; it picks up solicitations as the DIBBS import brings them in.
+        </td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="offcanvas offcanvas-end quote-forensic-drawer" tabindex="-1" id="agentDrawer" aria-labelledby="agentDrawerTitle">
+  <div class="offcanvas-header">
+    <h5 class="offcanvas-title" id="agentDrawerTitle">RFQs it would send</h5>
+    <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close"></button>
+  </div>
+  <div class="offcanvas-body" id="agentDrawerBody"></div>
+</div>
+<form id="agentCsrf" class="d-none">{% csrf_token %}</form>
+{% endblock content %}
+
+{% block extra_js %}
+{{ block.super }}
+<script>
+(function () {
+  const DETAIL_URL = '{% url "quote:agent_rfq_plan" 0 %}';
+  const RATE_URL = '{% url "quote:agent_rfq_rate" 0 %}';
+  const rows = document.getElementById('agentRows');
+  const drawerEl = document.getElementById('agentDrawer');
+  const out = document.getElementById('agentDrawerBody');
+  const csrf = document.querySelector('#agentCsrf [name=csrfmiddlewaretoken]').value;
+
+  function urlFor(base, id) { return base.replace('/0/', '/' + id + '/'); }
+
+  document.getElementById('agentFilter').addEventListener('click', e => {
+    const b = e.target.closest('[data-filter]'); if (!b) return;
+    const f = b.dataset.filter;
+    document.querySelectorAll('#agentFilter .quote-pill').forEach(p => p.classList.toggle('active', p === b));
+    rows.querySelectorAll('tr[data-status]').forEach(tr => {
+      const show = f === 'all'
+        || (f === 'rescued' ? tr.dataset.rescued === '1'
+          : f === 'unrated' ? tr.dataset.rated === '0'
+          : tr.dataset.status === f);
+      tr.classList.toggle('d-none', !show);
+    });
+  });
+
+  rows.addEventListener('click', e => {
+    const b = e.target.closest('[data-plan]'); if (!b) return;
+    out.innerHTML = '<div class="text-body-secondary">Loading&hellip;</div>';
+    bootstrap.Offcanvas.getOrCreateInstance(drawerEl).show();
+    fetch(urlFor(DETAIL_URL, b.dataset.plan), { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+      .then(r => (r.ok && !r.redirected) ? r.text() : Promise.reject(r.status))
+      .then(html => { out.innerHTML = html; })
+      .catch(() => { out.innerHTML = '<div class="text-danger">Could not load this one.</div>'; });
+  });
+
+  out.addEventListener('click', e => {
+    const b = e.target.closest('[data-rate]'); if (!b) return;
+    const form = b.closest('[data-rate-form]');
+    const id = form.dataset.rateForm;
+    const msg = form.querySelector('[data-rate-msg]');
+    const body = new URLSearchParams({ rating: b.dataset.rate, note: form.querySelector('textarea').value });
+    msg.textContent = 'Saving…';
+    fetch(urlFor(RATE_URL, id), {
+      method: 'POST', body,
+      headers: { 'X-CSRFToken': csrf, 'X-Requested-With': 'XMLHttpRequest' },
+    })
+      .then(r => r.json().then(data => ({ ok: r.ok, data })))
+      .then(({ ok, data }) => {
+        if (!ok || !data.ok) { msg.textContent = (data && data.error) || 'Could not save.'; return; }
+        msg.textContent = data.rating ? 'Saved: ' + data.label : 'Cleared.';
+        form.querySelectorAll('[data-rate]').forEach(x => x.classList.toggle('active', x.dataset.rate === data.rating));
+        const cell = rows.querySelector('[data-rating-cell="' + id + '"]');
+        if (cell) {
+          cell.textContent = data.label || '—';
+          cell.closest('tr').dataset.rated = data.rating ? '1' : '0';
+        }
+      })
+      .catch(() => { msg.textContent = 'Could not save.'; });
+  });
+})();
+</script>
+{% endblock extra_js %}

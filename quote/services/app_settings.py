@@ -185,6 +185,19 @@ REGISTRY = {s.key: s for s in (
         help='Set when the agent is turned on. "Time to draft" counts only mail received after this.',
         kind='datetime', default=None, section='agent', editable=False,
     ),
+    Setting(
+        key='agent_rfq_enabled',
+        label='Quote Agent, RFQs (Shadow mode)',
+        help='For each new solicitation, the agent works out which suppliers it would send an RFQ to and '
+             'drafts the email. Nothing is sent and no RFQ is queued.',
+        kind='bool', default=False, section='agent',
+    ),
+    Setting(
+        key='agent_rfq_enabled_at',
+        label='RFQ agent on since',
+        help='Set when the RFQ job is turned on. It works solicitations imported from the day before this on.',
+        kind='datetime', default=None, section='agent', editable=False,
+    ),
 )}
 
 SECTIONS = {'email_scan': 'Email scanning', 'rfqs': 'RFQs', 'agent': 'Quote Agent'}
@@ -286,6 +299,8 @@ def _write(key, new, actor, now):
         _write('email_scan_enabled_at', _encode(REGISTRY['email_scan_enabled_at'], now), actor, now)
     if key == 'agent_enabled' and new == 'true':
         _write('agent_enabled_at', _encode(REGISTRY['agent_enabled_at'], now), actor, now)
+    if key == 'agent_rfq_enabled' and new == 'true':
+        _write('agent_rfq_enabled_at', _encode(REGISTRY['agent_rfq_enabled_at'], now), actor, now)
     return True
 
 

@@ -284,6 +284,10 @@ permission gating silently stops applying.
   A guard test (`test_agent...test_the_agent_module_has_no_write_send_or_ai_path`) fails on those names.
 - **No model call in the agent.** It works from completed `QuoteEmailScan` results. If a future job needs
   Claude, it goes through `core.anthropic_client` with its own call site and budget check, same as the scan.
+- **The Phase 1 RFQ job (`services/agent_rfq.py`) never creates a `QuoteRFQ`, never calls `queue_rfqs` / any send,
+  and never moves a solicitation's status.** Draft emails come from `rfq.compose_message` on *unsaved* `QuoteRFQ`
+  objects. `QuoteAgentRfqPlan` is keyed by SOL number with no FK into `dibbs`, so the import-batch delete isn't
+  blocked. Don't add one. Award reads go through `supplier_research._award_queryset` (excludes faux awards).
 - **Shadow mode is the only mode.** Live mode (proposals shown to reps, Accept calls the real service as
   the human) is a later phase. Don't surface proposals on rep pages until then.
 - The switch is the `agent_enabled` setting, read from the DB at the top of each run **and before each email**.

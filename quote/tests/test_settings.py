@@ -122,7 +122,8 @@ class StoreTests(TestCase):
                                   'jev_block_hold_probability': Decimal('0.50'), 'sonnet_daily_cap': 150,
                                   'scan_daily_spend_usd': Decimal('2.00'),
                                   'rfq_test_mode': False, 'rfq_test_recipient': TEST_ADDRESS,
-                                  'agent_enabled': False, 'agent_enabled_at': None})
+                                  'agent_enabled': False, 'agent_enabled_at': None,
+                                  'agent_rfq_enabled': False, 'agent_rfq_enabled_at': None})
 
 
 class TestRecipientTests(TestCase):

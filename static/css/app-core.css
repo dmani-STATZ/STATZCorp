@@ -4822,6 +4822,7 @@ main {
 .quote-outcome-tight { font-size: 0.68rem; color: var(--bs-warning-text-emphasis); background-color: var(--bs-warning-bg-subtle); }
 
 .quote-forensic-drawer { --bs-offcanvas-width: 500px; }
+.quote-agent-draft { white-space: pre-wrap; max-height: 22rem; overflow-y: auto; }
 
 /* NSN Sources / Leads: the shared lead drawer and clickable lead rows */
 .quote-lead-drawer { --bs-offcanvas-width: min(620px, 95vw); }

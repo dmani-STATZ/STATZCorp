@@ -5,7 +5,11 @@ The agent writes only these tables. A proposal is what the agent *would have don
 email: the quote it would have logged, matched to solicitation lines. In Shadow mode nobody acts on
 it; Dion rates a sample to measure accuracy.
 
-Tables: quote_agent_run, quote_agent_proposal.
+Phase 1 (RFQs): a ``QuoteAgentRfqPlan`` is which suppliers the agent would have sent an RFQ to for one new
+solicitation (nothing is sent; no QuoteRFQ row). ``QuoteAgentBaseline`` is the team's own daily RFQ count,
+typed in by hand from the third-party quoting tool, so the two can be compared.
+
+Tables: quote_agent_run, quote_agent_proposal, quote_agent_rfq_plan, quote_agent_baseline.
 """
 from django.conf import settings
 from django.db import models
@@ -16,7 +20,8 @@ class QuoteAgentRun(models.Model):
     """One pass of the background agent task (for the Agent page's "last run" and error trail)."""
 
     JOB_INBOX = 'inbox'
-    JOB_CHOICES = [(JOB_INBOX, 'Inbox to quote')]
+    JOB_RFQ = 'rfq'
+    JOB_CHOICES = [(JOB_INBOX, 'Inbox to quote'), (JOB_RFQ, 'RFQs it would send')]
 
     job = models.CharField(max_length=20, choices=JOB_CHOICES, default=JOB_INBOX)
     started_at = models.DateTimeField(default=timezone.now)
@@ -109,3 +114,74 @@ class QuoteAgentProposal(models.Model):
 
     def __str__(self):
         return f'Email {self.email_id} {self.status}'
+
+
+class QuoteAgentRfqPlan(models.Model):
+    """The RFQs the agent would have sent for one solicitation (Phase 1, Shadow mode).
+
+    Keyed by solicitation *number* with no FK into dibbs, so dibbs' import-batch delete is never blocked.
+    """
+
+    STATUS_WOULD_RFQ = 'would_rfq'
+    STATUS_SKIP = 'skip'
+    STATUS_CHOICES = [(STATUS_WOULD_RFQ, 'Would RFQ'), (STATUS_SKIP, 'Skipped')]
+
+    SKIP_NO_SUPPLIER = 'no_supplier'
+    SKIP_UNREACHABLE = 'unreachable'
+    SKIP_DUE_SOON = 'due_soon'
+    SKIP_CHOICES = [
+        (SKIP_NO_SUPPLIER, 'No supplier found'),
+        (SKIP_UNREACHABLE, 'No supplier email on file'),
+        (SKIP_DUE_SOON, 'Due too soon'),
+    ]
+
+    solicitation_number = models.CharField(max_length=13, unique=True)
+    import_date = models.DateField(db_index=True)
+    return_by_date = models.DateField(null=True, blank=True)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES)
+    skip_reason = models.CharField(max_length=12, choices=SKIP_CHOICES, blank=True, default='')
+    line_count = models.PositiveSmallIntegerField(default=0)
+    supplier_count = models.PositiveSmallIntegerField(default=0)
+    candidate_count = models.PositiveSmallIntegerField(default=0)
+    had_capability_match = models.BooleanField(default=False)
+    est_value = models.DecimalField(max_digits=15, decimal_places=2, null=True, blank=True)
+    payload_json = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(default=timezone.now)
+
+    rating = models.CharField(max_length=10, choices=QuoteAgentProposal.RATING_CHOICES, blank=True, default='')
+    rating_note = models.TextField(blank=True, default='')
+    rated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='+', db_index=False,
+    )
+    rated_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'quote_agent_rfq_plan'
+        verbose_name = 'Quote agent RFQ plan'
+        verbose_name_plural = 'Quote agent RFQ plans'
+
+    def __str__(self):
+        return f'{self.solicitation_number} {self.status}'
+
+
+class QuoteAgentBaseline(models.Model):
+    """What the team did that day in the third-party tool, entered by hand (view-only there, no export)."""
+
+    day = models.DateField(unique=True)
+    team_rfqs = models.PositiveIntegerField(help_text='RFQ emails the team sent that day.')
+    team_sols = models.PositiveIntegerField(null=True, blank=True, help_text='Solicitations the team sent RFQs for.')
+    note = models.CharField(max_length=500, blank=True, default='')
+    entered_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='+', db_index=False,
+    )
+    entered_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'quote_agent_baseline'
+        verbose_name = 'Quote agent baseline'
+        verbose_name_plural = 'Quote agent baselines'
+
+    def __str__(self):
+        return f'{self.day}: {self.team_rfqs} RFQs'

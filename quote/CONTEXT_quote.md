@@ -490,6 +490,26 @@ tool, so the agent can't compare itself to what they did. It shows what it *woul
    for the day once today's `APIUsageLog` total for call site `quote_email_scan` (manual scans included)
    reaches it. Manual scans are never stopped. This works alongside `sonnet_daily_cap` (a count).
 
+**Quote Agent Phase 1, Shadow mode (built 2026-12-08) — `/quote/agent/rfqs/`, superusers only:**
+Demo A, "RFQs we could send per day". The team sends real RFQs from a third-party tool, so this is a
+simulation. **Nothing is sent and no `QuoteRFQ` row is created.**
+1. Its own switch: `agent_rfq_enabled` (stamps `agent_rfq_enabled_at`), on the RFQs tab. It runs in the same
+   `run_quote_agent` task as the inbox job (each job in its own try; the RFQ job has a 45 s budget and does at
+   most 300 SOLs per run). No AI call.
+2. Scope: open solicitations (`return_by_date >= today`) imported from the day before the switch went on, with
+   no plan yet. One `QuoteAgentRfqPlan` per SOL, keyed by SOL number (no FK into `dibbs`).
+3. Picks up to 5 directory suppliers (not archived, not on probation, never our CAGEs) by score: capability
+   NSN match or a rep's manual match 40, approved source for the NSN 30, DLA winner on the NSN in the last
+   3 years (non-faux `DibbsAward`) 20 + 2 per win up to 5, FSC match 15. A supplier needs a recipient from
+   `rfq.resolve_recipients`, or it's listed as "no email on file".
+4. Skips: due within 2 days (`due_soon`), nobody found (`no_supplier`), candidates but no email
+   (`unreachable`). "Found without a capability list" = would RFQ with no `QuoteSolicitationMatch`.
+5. Page: switch; the team's daily numbers typed in from the third-party tool (`QuoteAgentBaseline`, one row
+   per day, re-saving replaces it); KPI tiles (RFQ emails = distinct suppliers per import day, the way the RFQ
+   Queue consolidates; SOLs; supplier requests; est. value = qty × DLA's last paid price; skipped); a by-day
+   table with the team column; the list; a drawer with the ranked suppliers, why each was picked, and the exact
+   draft email from `rfq.compose_message` (unsaved objects); spot-check rating; CSV.
+
 **NSN Sources and Leads (built) — `/quote/nsn/`, `/quote/leads/`:**
 1. A rep types an NSN (bare or hyphenated) or clicks **Find sources** on a workspace line (opens the named tab
    `statz_nsn`, carries the SOL number). The shell validates and renders two panels that load independently:
@@ -643,6 +663,10 @@ tool, so the agent can't compare itself to what they did. It shows what it *woul
 | `quote:agent_proposal` | `/quote/agent/proposals/<id>/` | drawer fragment (XHR) |
 | `quote:agent_rate` | `/quote/agent/proposals/<id>/rate/` | POST `rating` (correct / partly / wrong / blank = clear), `note` → JSON |
 | `quote:agent_export` | `/quote/agent/export/?days=` | CSV (formula cells neutralized) |
+| `quote:agent_rfqs` | `/quote/agent/rfqs/?days=` | Phase 1 agent page, superuser else 403 |
+| `quote:agent_rfq_toggle` / `agent_rfq_baseline` | `/quote/agent/rfqs/toggle/` / `baseline/` | POST, redirect |
+| `quote:agent_rfq_plan` / `agent_rfq_rate` | `/quote/agent/rfqs/<id>/` / `rate/` | drawer fragment / POST JSON |
+| `quote:agent_rfq_export` | `/quote/agent/rfqs/export/?days=` | CSV |
 | `quote:lead_activity_add` | `/quote/leads/<cage>/activity/` | POST `kind` (CALL / EMAIL / WEB_FORM / NOTE), `summary`, optional `contact_id`, `nsn`, `sol_number` |
 
 ## 12a. Supplier Research
@@ -719,7 +743,8 @@ Access matches the rest of Quotes: `@login_required` plus middleware `AppPermiss
 - `archive_stale_solicitations` (daily, run_order 9) — `quote/tasks/`, seeded by `0005`.
 - `reconcile_bid_outcomes` (hourly, run_order 10) — seeded by `0007`.
 - Mailbox sync is on demand (**Check for new mail**); no poller.
-- `run_quote_agent` (every 5 min, run_order 13) — seeded by `0019`; no-op unless `agent_enabled`. See §6
+- `run_quote_agent` (every 5 min, run_order 13) — seeded by `0019`; inbox job behind `agent_enabled`, RFQ job
+  behind `agent_rfq_enabled`, each a no-op while off. See §6
   "Quote Agent".
 - **DLA FLIS load — monthly, by hand.** Download `Reference.zip` (contains `V_FLIS_PART.CSV`) and `CAGE.zip`
   (contains `P_CAGE.CSV`) from DLA PUB LOG, upload both to `/home` on the App Service, then in Azure SSH from the
@@ -821,6 +846,7 @@ Run `python manage.py test quote dibbs`.
   activities) with no user. Reverse removes only rows still untouched since the seed.
 - `0018_quote_agent` — `QuoteAgentRun`, `QuoteAgentProposal`. Additive only.
 - `0019_seed_quote_agent_task` — `ScheduledTask` row for `run_quote_agent` (does nothing until switched on).
+- `0020_quote_agent_rfq` — `QuoteAgentRfqPlan`, `QuoteAgentBaseline`, `QuoteAgentRun.job` choice `rfq`. Additive.
 - `products/migrations/0005` added the NSN dimension provenance fields.
 
 ## 17. Known Gaps

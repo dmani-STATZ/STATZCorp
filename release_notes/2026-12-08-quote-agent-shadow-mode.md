@@ -13,4 +13,6 @@ The **Quote Agent** reads the supplier replies that come into quotes@ and shows 
 
 It runs in **Shadow mode**. It saves nothing in the quoting workflow and never contacts a supplier. Turn it on or off with one button on the Agent page. The page shows how many quote replies came in, how many it could have logged, how many it matched without a SOL number, and how many need a person. Review any one against the original email and mark it Correct, Partly right or Wrong to build an accuracy number. **Export CSV** downloads the list.
 
-The agent works from the email scan, so **Email scanning** must be on. Settings has a new **Automatic scan spend per day** limit (default $2.00): automatic scans pause for the rest of the day once it's reached. Manual scans are not affected.
+A second tab, **RFQs it would send**, has its own on/off button. For each new solicitation the agent picks up to five suppliers it would send an RFQ to (from capability lists, approved sources and past DLA winners in the supplier directory), explains why, and shows the exact email it would send. **Nothing is sent and nothing goes into the RFQ Queue.** The page counts how many RFQ emails that would be per day, and you can type in the team's own daily count to compare.
+
+The quote-replies agent works from the email scan, so **Email scanning** must be on. Settings has a new **Automatic scan spend per day** limit (default $2.00): automatic scans pause for the rest of the day once it's reached. Manual scans are not affected.
