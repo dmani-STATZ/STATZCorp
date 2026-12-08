@@ -290,6 +290,9 @@ permission gating silently stops applying.
   Keep both checks.
 - Matching never counts a rep's manual email link as "SOL in email". Only text in the email, the scan, or an
   automatic link does. That keeps the demo number honest.
+- **mssql-django keeps Meta ordering on GROUP BY queries** (Django's own compiler drops it, so SQLite tests pass).
+  Any `values(...).annotate(...)` on a model with `Meta.ordering` (e.g. `QuoteEmailScan`, `QuoteAgentProposal`)
+  needs an explicit `.order_by()` or production fails with SQL Server error 8127. Test with `qs.query.default_ordering`.
 - `__in` lookups go through `_chunks` (500). Line reads use `.values()` (never `select_related` on the
   solicitation; it drags `pdf_blob`). List and CSV reads never load the email body.
 - Agent pages are superuser-only (`_superuser`), the drawer fragment has no inline `<script>`, and supplier text

@@ -243,6 +243,15 @@ class RunTests(AgentBase):
         self.assertTrue(QuoteAgentProposal.objects.filter(email=good).exists())
         self.assertIn(f'email {bad.pk}: ValueError', QuoteAgentRun.objects.get().error_text)
 
+    def test_grouped_query_clears_meta_ordering_for_sql_server(self):
+        """mssql-django keeps Meta ordering on GROUP BY queries (error 8127 in production); SQLite hides it."""
+        qs = agent.latest_completed_scans(timezone.now() - timedelta(days=30))
+        self.assertTrue(QuoteEmailScan._meta.ordering)
+        self.assertFalse(qs.query.default_ordering)
+        self.assertEqual(qs.query.order_by, ())
+        email = self.scanned()
+        self.assertEqual(dict(qs.all()), {email.pk: QuoteEmailScan.objects.get(email=email).pk})
+
     def test_the_task_is_registered_and_seeded(self):
         from core.management.commands.run_background_tasks import TASK_FUNCTIONS
         self.assertIn('run_quote_agent', TASK_FUNCTIONS)

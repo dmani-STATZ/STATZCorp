@@ -133,7 +133,7 @@ def _email_sol_numbers(email, extraction):
     text = html_to_text(email.body_html) or email.body_preview
     numbers = find_sol_numbers(email.subject, text, extraction.get('quote_reference') or '')
     linked = (QuoteEmailSolLink.objects.filter(email=email, detected_automatically=True)
-              .values_list('line__solicitation__solicitation_number', flat=True).distinct())
+              .order_by().values_list('line__solicitation__solicitation_number', flat=True).distinct())
     for number in linked:
         number = normalize_sol(number)
         if number and number not in numbers:
@@ -170,7 +170,7 @@ def _nsns_for_part(part, cage):
     if len(part) < 3:
         return []
     rows = list(ApprovedSource.objects.filter(part_number__iexact=part)
-                .values_list('nsn', 'approved_cage').distinct()[:200])
+                .order_by('nsn', 'approved_cage').values_list('nsn', 'approved_cage').distinct()[:200])
     if cage:
         same_cage = [r for r in rows if (r[1] or '').strip().upper() == cage]
         rows = same_cage or rows
@@ -449,13 +449,21 @@ def save_proposal(email, scan):
     return proposal, False
 
 
+def latest_completed_scans(since):
+    """{email_id: newest completed scan id} for mail received since ``since``.
+
+    ``order_by()`` is required: QuoteEmailScan's Meta ordering is '-id', and mssql-django 1.5 (unlike Django's own
+    compiler, which SQLite uses) keeps Meta ordering on a GROUP BY query, so SQL Server raises 8127
+    ("quote_email_scan.id is invalid in the ORDER BY clause"). Tests check the queryset, since SQLite can't.
+    """
+    return (QuoteEmailScan.objects.filter(status=QuoteEmailScan.STATUS_COMPLETED, email__received_at__gte=since)
+            .order_by().values('email_id').annotate(latest=Max('id')).values_list('email_id', 'latest'))
+
+
 def pending(limit=MAX_PER_RUN):
     """[(email_id, scan_id)] whose newest completed scan has no proposal yet, oldest first."""
     since = timezone.now() - timedelta(days=LOOKBACK_DAYS)
-    latest = dict(
-        QuoteEmailScan.objects.filter(status=QuoteEmailScan.STATUS_COMPLETED, email__received_at__gte=since)
-        .values('email_id').annotate(latest=Max('id')).values_list('email_id', 'latest')
-    )
+    latest = dict(latest_completed_scans(since))
     done = dict(QuoteAgentProposal.objects.filter(email_received_at__gte=since).values_list('email_id', 'scan_id'))
     todo = sorted((eid, sid) for eid, sid in latest.items() if done.get(eid) != sid)
     return todo[:limit]
