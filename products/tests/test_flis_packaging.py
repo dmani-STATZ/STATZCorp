@@ -82,9 +82,12 @@ class FlisPackagingTests(TestCase):
             writer.writerow(header)
             writer.writerows(rows)
 
-    def run_load(self, *args, stdout=None):
+    def run_load(self, *args, stdout=None, stderr=None):
         output = stdout or StringIO()
-        call_command('load_flis_packaging', '--dir', str(self.directory), '--by', 'Test Operator', *args, stdout=output)
+        call_command(
+            'load_flis_packaging', '--dir', str(self.directory), '--by', 'Test Operator',
+            *args, stdout=output, stderr=stderr,
+        )
         return output.getvalue()
 
     def test_parse_and_publish_snapshot(self):
@@ -132,6 +135,30 @@ class FlisPackagingTests(TestCase):
                 self.run_load()
         self.assertFalse(FlisPackagingLoad.objects.exists())
 
+    def test_oversized_decimals_are_reported_and_load_completes(self):
+        header, sample = FIXTURES[PACK2]
+        fields = header.split()
+        row = dict(zip(fields, sample))
+        row.update(UNIT_PACK_WEIGHT='999999999.0000', UP_SZ_MAXB='99999999.99995', UP_SZ_MAXL='99999999.9999')
+        self.write_csv(PACK2, fields, [
+            row.values(), {**row, 'PICA_SICA': 'S', 'UNIT_PACK_WEIGHT': '100000000',
+                           'UP_SZ_MAXB': '0'}.values(),
+        ])
+        preview = self.run_load('--dry-run')
+        self.assertFalse(FlisPackagingLoad.objects.exists())
+        output = self.run_load()
+        for report in (preview, output):
+            self.assertIn('Numeric values too large: 3', report)
+            self.assertIn('UNIT_PACK_WEIGHT: 2; largest too-large value: 999999999.0000', report)
+            self.assertIn('UP_SZ_MAXB: 1; largest too-large value: 99999999.99995', report)
+        load = FlisPackagingLoad.objects.get(status='CURRENT')
+        row = load.packaging.get(niin=NIIN, pica_sica='P')
+        self.assertIsNone(row.pack_weight)
+        self.assertIsNone(row.pack_width)
+        self.assertEqual(row.pack_length, Decimal('99999999.9999'))
+        self.assertEqual(row.unparsed['UNIT_PACK_WEIGHT'], '999999999.0000')
+        self.assertEqual(row.unparsed['UP_SZ_MAXB'], '99999999.99995')
+
     def test_preflight_errors_do_not_write(self):
         (self.directory / FREIGHT.lower()).unlink()
         with self.assertRaisesRegex(CommandError, r'Missing files: V_FREIGHT.CSV.*Files found:'):
@@ -147,9 +174,20 @@ class FlisPackagingTests(TestCase):
     def test_failed_load_leaves_previous_snapshot_and_next_load_replaces_it(self):
         self.run_load()
         original = FlisPackagingLoad.objects.get(status='CURRENT')
-        with patch.object(FlisFreight.objects, 'bulk_create', side_effect=RuntimeError('simulated insert failure')):
-            with self.assertRaisesMessage(CommandError, 'simulated insert failure'):
-                self.run_load()
+        stderr = StringIO()
+        bulk_create = FlisFreight.objects.bulk_create
+
+        def fail_second_chunk(rows, **kwargs):
+            if rows[0].niin == '010379471':
+                raise RuntimeError('simulated insert failure')
+            return bulk_create(rows, **kwargs)
+
+        with (
+            patch('products.management.commands.load_flis_packaging.BATCH_SIZE', 1),
+            patch.object(FlisFreight.objects, 'bulk_create', side_effect=fail_second_chunk),
+        ):
+            with self.assertRaisesMessage(CommandError, 'FlisFreight chunk 2: simulated insert failure'):
+                self.run_load(stderr=stderr)
         original.refresh_from_db()
         self.assertEqual(original.status, 'CURRENT')
         self.assertEqual(original.packaging.count(), 3)
@@ -157,6 +195,8 @@ class FlisPackagingTests(TestCase):
         self.assertIn('simulated insert failure', failed.error)
         self.assertFalse(failed.packaging.exists())
         self.assertFalse(failed.freight.exists())
+        self.assertIn("FlisFreight chunk 2 first row: {'niin': '010379471'", stderr.getvalue())
+        self.assertIn(f'FAILED load {failed.pk} rows remaining: packaging=0, freight=0.', stderr.getvalue())
         self.run_load()
         original.refresh_from_db()
         self.assertEqual(original.status, 'SUPERSEDED')

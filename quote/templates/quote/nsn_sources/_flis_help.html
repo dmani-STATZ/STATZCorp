@@ -37,17 +37,17 @@
         <p>You should see both CSV files with sizes. If you don't, go back to step 2.</p>
 
         <p class="mb-1"><strong>b. Test run (reads both files, changes nothing).</strong> Put your name in place of <code>Your Name</code>:</p>
-<pre class="bg-body-secondary text-body border rounded p-2 user-select-all">/tmp/antenv/bin/python manage.py load_flis --part /home/flis/V_FLIS_PART.CSV --cage /home/flis/P_CAGE.CSV --by "Your Name" --dry-run</pre>
+<pre class="bg-body-secondary text-body border rounded p-2 user-select-all">python manage.py load_flis --part /home/flis/V_FLIS_PART.CSV --cage /home/flis/P_CAGE.CSV --by "Your Name" --dry-run</pre>
         <p>This takes a few minutes and may sit quietly while it reads. It's done when it prints <code>DRY RUN: nothing was written.</code> and a list of counts. <em>Part rows kept</em> and <em>CAGE rows kept</em> should both be more than 0. If it prints an error instead, stop here and send the error to whoever looks after the app.</p>
 
         <p class="mb-1"><strong>c. Real load.</strong> The same command without <code>--dry-run</code>:</p>
-<pre class="bg-body-secondary text-body border rounded p-2 user-select-all">/tmp/antenv/bin/python manage.py load_flis --part /home/flis/V_FLIS_PART.CSV --cage /home/flis/P_CAGE.CSV --by "Your Name"</pre>
+<pre class="bg-body-secondary text-body border rounded p-2 user-select-all">python manage.py load_flis --part /home/flis/V_FLIS_PART.CSV --cage /home/flis/P_CAGE.CSV --by "Your Name"</pre>
         <p>Keep the SSH window open until it prints <code>Load … is now CURRENT.</code> and <code>Done.</code> This one command loads <em>both</em> files together, so company names and part numbers always come from the same month. There's no separate command per file.</p>
 
         <p class="mb-1"><strong>d. Preview the packaging and freight load.</strong> This separate command reads all four extracted CSVs and prints the counts without writing a snapshot.</p>
-<pre class="bg-body-secondary text-body border rounded p-2 user-select-all">/tmp/antenv/bin/python manage.py load_flis_packaging --dir /home/flis --by "Your Name" --dry-run</pre>
+<pre class="bg-body-secondary text-body border rounded p-2 user-select-all">python manage.py load_flis_packaging --dir /home/flis --by "Your Name" --dry-run</pre>
         <p class="mb-1"><strong>e. Publish packaging and freight.</strong> After reviewing the dry-run counts, start the load in the background.</p>
-<pre class="bg-body-secondary text-body border rounded p-2 user-select-all">nohup /tmp/antenv/bin/python manage.py load_flis_packaging --dir /home/flis --by "Your Name" &gt; /home/flis/packaging.log 2&gt;&amp;1 &amp;</pre>
+<pre class="bg-body-secondary text-body border rounded p-2 user-select-all">nohup python manage.py load_flis_packaging --dir /home/flis --by "Your Name" &gt; /home/flis/packaging.log 2&gt;&amp;1 &amp;</pre>
         <p>Check <code>/home/flis/packaging.log</code> for <code>Load … is now CURRENT.</code> before deleting the CSVs.</p>
 
         <h6 class="mt-3">4. Check it worked</h6>
@@ -62,7 +62,7 @@ ls /home/flis</pre>
 
         <h6 class="mt-3">If something goes wrong</h6>
         <ul class="mb-0">
-          <li><strong><code>/tmp/antenv/bin/python: No such file or directory</code>:</strong> run <code>find /tmp -path "*/antenv/bin/python"</code> and use the path it prints in place of <code>/tmp/antenv/bin/python</code>.</li>
+          <li><strong><code>python: No such file or directory</code>:</strong> run <code>find /tmp -path "*/antenv/bin/python"</code> and use the path it prints in place of <code>python</code>.</li>
           <li><strong>The files are still zipped:</strong> <code>load_flis</code> accepts <code>--part /home/flis/Reference.zip --cage /home/flis/CAGE.zip</code>. For <code>load_flis_packaging</code>, extract the four CSVs first.</li>
           <li><strong>"missing required column", "no member named …" or "could not be decoded":</strong> DLA changed the file. Don't retry; send the error to whoever looks after the app. The page keeps last month's data.</li>
           <li><strong>The SSH window disconnected during the real load:</strong> just run step 3c again. The half-finished load is ignored by the page and cleaned up automatically after a day.</li>

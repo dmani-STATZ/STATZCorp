@@ -8,7 +8,9 @@ from pathlib import Path
 from time import monotonic
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db import transaction
+from django.db import connections, transaction
+from django.db.models import Value
+from django.db.models.functions import Cast
 from django.utils import timezone
 
 from products.models import FlisFreight, FlisPackaging, FlisPackagingLoad, Nsn
@@ -37,6 +39,14 @@ NUMERIC_FIELDS = {
     'UP_SZ_MAXB': 'pack_width',
     'UP_SZ_MAXH': 'pack_height',
     'UNIT_PACK_CUBE': 'pack_cube',
+}
+DECIMAL_COLUMNS = {
+    header: FlisPackaging._meta.get_field(name) for header, name in NUMERIC_FIELDS.items()
+}
+DECIMAL_LIMITS = {
+    header: (Decimal(1).scaleb(field.max_digits - field.decimal_places),
+             Decimal(1).scaleb(-field.decimal_places))
+    for header, field in DECIMAL_COLUMNS.items()
 }
 FREIGHT_FIELDS = {'NMFC': 'nmfc', 'NMFC_SUB': 'nmfc_sub', 'NMF_DESC': 'nmf_desc'}
 SKIP_REASONS = ('invalid NIIN', 'unwanted NIIN', 'duplicate key')
@@ -78,7 +88,7 @@ def find_files(directory):
     return found
 
 
-def packaging_values(row):
+def packaging_values(row, overflow_counts, largest_overflows):
     values = {'codes': {}, 'unparsed': {}}
     for header, raw in row.items():
         if not raw.strip():
@@ -88,14 +98,22 @@ def packaging_values(row):
             continue
         try:
             number = Decimal(raw.strip())
-            if number.is_finite() and number == 0:
+            if not number.is_finite():
+                raise InvalidOperation
+            limit, quantum = DECIMAL_LIMITS[header]
+            magnitude = number.copy_abs()
+            rounded = magnitude.quantize(quantum) if magnitude < limit else magnitude
+            if rounded >= limit:
+                overflow_counts[header] += 1
+                largest = largest_overflows.get(header)
+                if largest is None or magnitude > largest.copy_abs():
+                    largest_overflows[header] = number
+                raise InvalidOperation
+            if number == 0:
                 continue
-            if not number.is_finite() or not 0 < number < Decimal('100000000'):
+            if number < 0 or rounded == 0:
                 raise InvalidOperation
-            number = number.quantize(Decimal('0.0001'))
-            if not 0 < number < Decimal('100000000'):
-                raise InvalidOperation
-            values[NUMERIC_FIELDS[header]] = number
+            values[NUMERIC_FIELDS[header]] = rounded
         except InvalidOperation:
             values['unparsed'][header] = raw
     return values
@@ -115,6 +133,8 @@ def scan_file(path, required, wanted, encoding):
     activity_header = 'ACTY_CD' if freight else 'PICA_SICA'
     rows = {}
     skips = Counter()
+    overflow_counts = Counter()
+    largest_overflows = {}
     read = 0
     with path.open(encoding=encoding, newline='') as stream:
         reader = csv.DictReader(stream, strict=True)
@@ -140,9 +160,8 @@ def scan_file(path, required, wanted, encoding):
             if key in rows:
                 skips['duplicate key'] += 1
                 continue
-            rows[key] = freight_values(row) if freight else packaging_values(row)
-    return rows, read, skips
-
+            rows[key] = freight_values(row) if freight else packaging_values(row, overflow_counts, largest_overflows)
+    return rows, read, skips, overflow_counts, largest_overflows
 
 
 def scan_with_fallback(path, required, wanted):
@@ -164,14 +183,31 @@ def merge_packaging(merged, rows):
             row.update(values)
 
 
-def write_rows(model, rows, load_id, activity_field):
+def write_rows(model, rows, load_id, activity_field, log_error):
     items = iter(rows.items())
-    while batch := list(islice(items, BATCH_SIZE)):
-        model.objects.bulk_create(
-            [model(load_id=load_id, niin=niin, **{activity_field: activity}, **values)
-             for (niin, activity), values in batch],
-            batch_size=BATCH_SIZE,
-        )
+    manager = model.objects
+    cast_decimals = model is FlisPackaging and connections[manager.db].vendor == 'microsoft'
+    for chunk_number, batch in enumerate(iter(lambda: list(islice(items, BATCH_SIZE)), []), start=1):
+        objects = []
+        for (niin, activity), values in batch:
+            obj = model(load_id=load_id, niin=niin, **{activity_field: activity}, **values)
+            if cast_decimals:
+                # Give each SQL Server VALUES expression the target precision and scale.
+                for field in DECIMAL_COLUMNS.values():
+                    value = getattr(obj, field.attname)
+                    param = Value(format(value, 'f')) if value is not None else Value(None, output_field=field)
+                    setattr(obj, field.attname, Cast(param, output_field=field))
+            objects.append(obj)
+        try:
+            manager.bulk_create(objects, batch_size=BATCH_SIZE)
+        except Exception as exc:
+            context = f'{model.__name__} chunk {chunk_number}'
+            (niin, activity), values = batch[0]
+            log_error(
+                f'Load {load_id}: {context} first row: '
+                f'{dict(niin=niin, **{activity_field: activity}, **values)!r}'
+            )
+            raise CommandError(f'{context}: {exc}') from exc
 
 
 def delete_rows(load_id):
@@ -208,8 +244,12 @@ class Command(BaseCommand):
         self.stdout.write(f'NIINs wanted: {len(wanted):,}')
         packaging = {}
         rows_read = {}
+        overflow_counts = Counter()
+        largest_overflows = {}
         for name, required in HEADERS.items():
-            rows, read, skips = scan_with_fallback(files[name], required, wanted)
+            rows, read, skips, file_overflows, file_maxima = scan_with_fallback(files[name], required, wanted)
+            overflow_counts.update(file_overflows)
+            largest_overflows.update(file_maxima)
             rows_read[name] = read
             self.stdout.write(f'{name} rows read: {read:,}; kept: {len(rows):,}')
             for reason in SKIP_REASONS:
@@ -219,6 +259,9 @@ class Command(BaseCommand):
             else:
                 merge_packaging(packaging, rows)
         self.report_counts(packaging, freight)
+        self.stdout.write(f'Numeric values too large: {sum(overflow_counts.values()):,}')
+        for header, count in sorted(overflow_counts.items()):
+            self.stdout.write(f'  {header}: {count:,}; largest too-large value: {largest_overflows[header]}')
         if len(packaging) + len(freight) > MAX_ROWS:
             raise CommandError(f'Kept rows exceed the {MAX_ROWS:,} row limit.')
         if options['dry_run']:
@@ -231,8 +274,8 @@ class Command(BaseCommand):
             packaging_rows_kept=len(packaging), freight_rows_kept=len(freight), rows_read=rows_read,
         )
         try:
-            write_rows(FlisPackaging, packaging, load.pk, 'pica_sica')
-            write_rows(FlisFreight, freight, load.pk, 'acty_cd')
+            write_rows(FlisPackaging, packaging, load.pk, 'pica_sica', self.stderr.write)
+            write_rows(FlisFreight, freight, load.pk, 'acty_cd', self.stderr.write)
             with transaction.atomic():
                 FlisPackagingLoad.objects.filter(status=status.CURRENT).update(status=status.SUPERSEDED)
                 published = FlisPackagingLoad.objects.filter(pk=load.pk, status=status.RUNNING).update(
@@ -245,7 +288,14 @@ class Command(BaseCommand):
                 status=status.FAILED, finished_at=timezone.now(), error=f'{type(exc).__name__}: {exc}',
             )
             if failed:
-                delete_rows(load.pk)
+                try:
+                    delete_rows(load.pk)
+                    self.stderr.write(
+                        f'FAILED load {load.pk} rows remaining: '
+                        f'packaging={load.packaging.count()}, freight={load.freight.count()}.'
+                    )
+                except Exception as cleanup_error:
+                    self.stderr.write(f'FAILED load {load.pk} cleanup could not be verified: {cleanup_error}')
             if isinstance(exc, Exception):
                 raise CommandError(f'Load {load.pk} failed: {exc}') from exc
             raise
