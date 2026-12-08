@@ -1,0 +1,129 @@
+{% comment %}
+  Drawer fragment for one Quote Agent proposal (inserted with innerHTML: no inline script here).
+  Everything below that came from the supplier's email is auto-escaped text.
+{% endcomment %}
+<div class="mb-3">
+  <div class="d-flex flex-wrap gap-2 align-items-center mb-1">
+    {% if proposal.status == 'ready' %}<span class="badge text-bg-success">{{ proposal.get_status_display }}</span>
+    {% elif proposal.status == 'needs_human' %}<span class="badge text-bg-warning">{{ proposal.get_status_display }}</span>
+    {% else %}<span class="badge bg-body-secondary text-body border">{{ proposal.get_status_display }}</span>{% endif %}
+    {% if proposal.status != 'not_quote' %}<span class="small text-body-secondary">{{ proposal.get_match_method_display }}</span>{% endif %}
+  </div>
+  {% if email %}
+  <div class="small">
+    <strong>{{ email.sender_name|default:email.sender_email }}</strong>
+    {% if email.sender_name %}<span class="text-body-secondary">&lt;{{ email.sender_email }}&gt;</span>{% endif %}
+  </div>
+  <div class="small">{{ email.subject|default:"(no subject)" }}</div>
+  <div class="small text-body-secondary">
+    Received {{ email.received_at|date:"M j, Y g:i A" }}
+    &middot; <a href="{% url 'quote:mailbox' %}?email={{ email.id }}" target="_blank" rel="noopener">Open the email in Mailbox</a>
+  </div>
+  {% endif %}
+</div>
+
+{% if proposal.status == 'not_quote' %}
+  <div class="alert alert-secondary py-2 small">
+    The scan read this as <strong>{{ doc_type_label }}</strong>, not a quote, so there's nothing to log.
+  </div>
+{% endif %}
+
+{% if reasons %}
+<div class="alert alert-warning py-2 small">
+  <div class="fw-semibold mb-1">Why it needs a human</div>
+  <ul class="mb-0 ps-3">{% for r in reasons %}<li>{{ r }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+
+{% if payload.supplier %}
+<div class="small mb-2">
+  <span class="text-body-secondary">Supplier:</span> <strong>{{ payload.supplier.name }}</strong>
+  {% if payload.supplier.cage %}<span class="font-monospace">{{ payload.supplier.cage }}</span>{% endif %}
+  <span class="text-body-secondary">({% if payload.supplier.via == 'sender' %}from the sender's address{% else %}from the CAGE on the quote{% endif %})</span>
+</div>
+{% endif %}
+
+{% with h=payload.header %}{% if h %}
+<table class="table table-sm small mb-2">
+  <tbody>
+    {% if h.quote_reference %}<tr><th class="fw-normal text-body-secondary w-25">Quote ref</th><td>{{ h.quote_reference }}</td></tr>{% endif %}
+    {% if h.quote_date %}<tr><th class="fw-normal text-body-secondary w-25">Quote date</th><td>{{ h.quote_date }}</td></tr>{% endif %}
+    {% if h.terms %}<tr><th class="fw-normal text-body-secondary w-25">Payment terms</th><td>{{ h.terms }}</td></tr>{% endif %}
+    {% if h.validity %}<tr><th class="fw-normal text-body-secondary w-25">Valid for</th><td>{{ h.validity }}</td></tr>{% endif %}
+    {% if h.fob %}<tr><th class="fw-normal text-body-secondary w-25">FOB</th><td>{{ h.fob }}</td></tr>{% endif %}
+    {% if h.attachments %}<tr><th class="fw-normal text-body-secondary w-25">Read from</th><td>the email body + {{ h.attachments|join:", " }}</td></tr>{% endif %}
+  </tbody>
+</table>
+{% endif %}{% endwith %}
+
+{% for ln in payload.lines %}
+<div class="card card-padded mb-2">
+  <div class="row-between flex-wrap">
+    <div>
+      <span class="font-monospace fw-semibold">{{ ln.sol }}</span>
+      {% if ln.line_number %}<span class="text-body-secondary small">line {{ ln.line_number }}</span>{% endif %}
+      <div class="small"><span class="font-monospace">{{ ln.nsn }}</span> {{ ln.nomenclature }}</div>
+    </div>
+    <span class="badge bg-body-secondary text-body border">
+      {% if ln.matched_by == 'sol' %}SOL # in email{% elif ln.matched_by == 'nsn' %}Matched by NSN{% else %}Matched by part #{% endif %}
+    </span>
+  </div>
+  <table class="table table-sm small mb-1 mt-2">
+    <tbody>
+      <tr><th class="fw-normal text-body-secondary">Unit cost</th><td>{% if ln.unit_cost %}${{ ln.unit_cost }}{% else %}<span class="text-danger">not found</span>{% endif %}</td>
+          <th class="fw-normal text-body-secondary">SOL qty</th><td>{{ ln.sol_qty|default:"—" }} {{ ln.uoi }}{% if ln.quoted_qty %} <span class="text-body-secondary">(quoted {{ ln.quoted_qty }})</span>{% endif %}</td></tr>
+      <tr><th class="fw-normal text-body-secondary">Extended</th><td>{% if ln.extended %}${{ ln.extended|floatformat:"2g" }}{% else %}—{% endif %}</td>
+          <th class="fw-normal text-body-secondary">Days ARO</th><td>{% if ln.lead_days is not None %}{{ ln.lead_days }}{% else %}<span class="text-danger">not found</span>{% endif %}{% if ln.required_days %} <span class="text-body-secondary">(SOL: {{ ln.required_days }})</span>{% endif %}</td></tr>
+      <tr><th class="fw-normal text-body-secondary">Part offered</th><td>{{ ln.part|default:"—" }}{% if ln.cage %} <span class="font-monospace">{{ ln.cage }}</span>{% endif %}</td>
+          <th class="fw-normal text-body-secondary">MOQ</th><td>{{ ln.moq|default:"—" }}</td></tr>
+      {% if ln.last_dla_price %}<tr><th class="fw-normal text-body-secondary">DLA last paid</th><td colspan="3">${{ ln.last_dla_price }}</td></tr>{% endif %}
+    </tbody>
+  </table>
+  {% if ln.checks %}
+  <ul class="list-unstyled small mb-0">
+    {% for c in ln.checks %}
+    <li>
+      {% if c.level == 'warn' %}<i class="bi bi-exclamation-triangle text-warning"></i>
+      {% elif c.level == 'ok' %}<i class="bi bi-check-circle text-success"></i>
+      {% else %}<i class="bi bi-info-circle text-body-secondary"></i>{% endif %}
+      {{ c.text }}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</div>
+{% endfor %}
+
+{% if payload.candidates %}
+<div class="small mb-2">
+  <div class="fw-semibold">Open SOLs it could be</div>
+  {% for index, options in payload.candidates.items %}
+    <ul class="mb-1 ps-3">
+      {% for c in options %}<li><span class="font-monospace">{{ c.sol }}</span> &middot; qty {{ c.quantity|default:"—" }} &middot; due {{ c.return_by|default:"—" }}</li>{% endfor %}
+    </ul>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if payload.flags %}
+<div class="small mb-3">
+  <div class="fw-semibold">Things the scan flagged</div>
+  <ul class="mb-0 ps-3">{% for f in payload.flags %}<li>{{ f }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+
+{% if proposal.status != 'not_quote' or proposal.rating %}
+<div class="card card-padded" data-rate-form="{{ proposal.id }}">
+  <div class="fw-semibold small mb-1">Spot-check: compare with the email. Is this what should be logged?</div>
+  <div class="btn-group btn-group-sm mb-2" role="group">
+    {% for value, label in rating_choices %}
+    <button type="button" class="btn btn-outline-secondary {% if proposal.rating == value %}active{% endif %}" data-rate="{{ value }}">{{ label }}</button>
+    {% endfor %}
+    <button type="button" class="btn btn-outline-secondary" data-rate="">Clear</button>
+  </div>
+  <textarea class="form-control form-control-sm mb-1" rows="2" maxlength="2000" placeholder="What was wrong? (optional)">{{ proposal.rating_note }}</textarea>
+  <div class="small text-body-secondary" data-rate-msg>
+    {% if proposal.rating %}Checked by {{ proposal.rated_by|default:"someone" }} {{ proposal.rated_at|date:"M j, g:i A" }}.{% endif %}
+  </div>
+</div>
+{% endif %}

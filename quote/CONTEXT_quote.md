@@ -455,6 +455,41 @@ precedence); reconciliation never calls the SAM API.
 4. **System status** is read-only (TypeSafe on/off and whether its key is set, the Anthropic
    budget balance, the background worker and the two quote tasks). Each line fails on its own.
 
+**Quote Agent, Shadow mode (built 2026-12-08) — `/quote/agent/`, superusers only:**
+Design and roadmap: `quote/docs/Agent.md`. Demo B, "quotes it would have logged". Reps quote in a third-party
+tool, so the agent can't compare itself to what they did. It shows what it *would* have done on real mail.
+1. **One switch.** `agent_enabled` (Quotes setting, section `agent`, audited) is flipped by **Turn the agent
+   on / off** on the Agent page. Turning it on stamps `agent_enabled_at`. The task `run_quote_agent`
+   (every 5 min, run_order 13, `0019`) is a no-op while it's off, and it re-checks the switch before each
+   email, so turning it off stops a run partway through.
+2. **Input** = emails with a completed `QuoteEmailScan` (the email pipeline's extraction; turn on Email
+   scanning first), received in the last 30 days, whose newest completed scan has no proposal yet (max 50 per
+   run, 60 s budget). **The agent makes no Claude or TypeSafe call.** The scan already read the email; the
+   agent does matching and checks in code.
+3. **Output** = one `QuoteAgentProposal` per email (`services/agent.build_proposal` / `save_proposal`):
+   * Supplier: the email's resolved sender, else `Supplier.cage_code` = the quote's `quoter_cage`.
+   * Each extracted line item → one SOL line. Order: a SOL named in the email (subject, body, the quote's
+     reference, the item, or an *automatic* `QuoteEmailSolLink`; a rep's manual link does not count) →
+     `match_method` `sol_in_email`; else the item's NSN against SOLs that were open (imported, not yet due)
+     on the day the email arrived; else its part number through `dibbs.ApprovedSource` → NSN → open SOLs
+     (`no_sol`). Several open SOLs → a matching quantity breaks the tie, otherwise "needs a human" with up
+     to 5 candidates.
+   * Per line: unit cost, extended (× SOL qty), days ARO vs `delivery_days`, MOQ vs qty, quoted vs SOL qty,
+     approved-source status (`bids.approved_source_pairs`), cost vs DLA's last paid price
+     (`queue.latest_unit_costs`), plus the scan's own flags.
+   * `status`: `ready` (supplier known, every item matched, each with a price and days) / `needs_human`
+     (reasons listed) / `not_quote` (the scan's `document_type` isn't `quote`).
+   * A newer completed scan rebuilds the proposal and clears its rating.
+4. **Spot-check.** In the drawer, the reviewer rates a proposal against the email (Correct / Partly right /
+   Wrong + note). That's the accuracy number.
+5. **Page:** status strip (switch, Email scanning on/off, today's scan spend vs cap, Anthropic balance,
+   last run, backlog), KPI tiles and a by-day table for Today / 7 / 30 days (by when the email arrived), the
+   proposal list with filters, the drawer (`agent_proposal` fragment), and **Export CSV**. "Time to draft"
+   counts only mail received after `agent_enabled_at`.
+6. **Scan spend cap** (`scan_daily_spend_usd`, Email scanning section, default $2.00): automatic scans stop
+   for the day once today's `APIUsageLog` total for call site `quote_email_scan` (manual scans included)
+   reaches it. Manual scans are never stopped. This works alongside `sonnet_daily_cap` (a count).
+
 **NSN Sources and Leads (built) — `/quote/nsn/`, `/quote/leads/`:**
 1. A rep types an NSN (bare or hyphenated) or clicks **Find sources** on a workspace line (opens the named tab
    `statz_nsn`, carries the SOL number). The shell validates and renders two panels that load independently:
@@ -603,6 +638,11 @@ precedence); reconciliation never calls the SAM API.
 | `quote:lead_save` | `/quote/leads/<cage>/save/` | POST → `{ok, html}` / 400 `{ok:false, errors}` / 409 (`Already in the directory`, or a simultaneous create) |
 | `quote:lead_contact_save` | `/quote/leads/<cage>/contacts/save/` | POST, optional `contact_id`; 404 unknown lead / other lead's contact |
 | `quote:lead_contact_remove` | `/quote/leads/<cage>/contacts/<id>/remove/` | POST, soft remove |
+| `quote:agent` | `/quote/agent/?days=1\|7\|30` | Quote Agent page, superuser else 403 |
+| `quote:agent_toggle` | `/quote/agent/toggle/` | POST `on=1\|0`, `days`; audited setting write; redirects |
+| `quote:agent_proposal` | `/quote/agent/proposals/<id>/` | drawer fragment (XHR) |
+| `quote:agent_rate` | `/quote/agent/proposals/<id>/rate/` | POST `rating` (correct / partly / wrong / blank = clear), `note` → JSON |
+| `quote:agent_export` | `/quote/agent/export/?days=` | CSV (formula cells neutralized) |
 | `quote:lead_activity_add` | `/quote/leads/<cage>/activity/` | POST `kind` (CALL / EMAIL / WEB_FORM / NOTE), `summary`, optional `contact_id`, `nsn`, `sol_number` |
 
 ## 12a. Supplier Research
@@ -679,6 +719,8 @@ Access matches the rest of Quotes: `@login_required` plus middleware `AppPermiss
 - `archive_stale_solicitations` (daily, run_order 9) — `quote/tasks/`, seeded by `0005`.
 - `reconcile_bid_outcomes` (hourly, run_order 10) — seeded by `0007`.
 - Mailbox sync is on demand (**Check for new mail**); no poller.
+- `run_quote_agent` (every 5 min, run_order 13) — seeded by `0019`; no-op unless `agent_enabled`. See §6
+  "Quote Agent".
 - **DLA FLIS load — monthly, by hand.** Download `Reference.zip` (contains `V_FLIS_PART.CSV`) and `CAGE.zip`
   (contains `P_CAGE.CSV`) from DLA PUB LOG, upload both to `/home` on the App Service, then in Azure SSH from the
   directory holding `manage.py`:
@@ -777,6 +819,8 @@ Run `python manage.py test quote dibbs`.
   `QuoteFlisCage`, `QuoteCageExclusion`, `QuoteSupplierLead`, `QuoteLeadContact`, `QuoteLeadActivity`. Additive only.
 - `0017_seed_cage_exclusions` — seeds `80205`, `0U583` (standards bodies), `19200`, `98752` (government
   activities) with no user. Reverse removes only rows still untouched since the seed.
+- `0018_quote_agent` — `QuoteAgentRun`, `QuoteAgentProposal`. Additive only.
+- `0019_seed_quote_agent_task` — `ScheduledTask` row for `run_quote_agent` (does nothing until switched on).
 - `products/migrations/0005` added the NSN dimension provenance fields.
 
 ## 17. Known Gaps

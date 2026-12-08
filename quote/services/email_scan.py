@@ -653,6 +653,22 @@ def auto_calls_today():
     ).count()
 
 
+def _today_start():
+    return timezone.make_aware(datetime.combine(timezone.localdate(), datetime.min.time()))
+
+
+def spend_today():
+    """Dollars logged today (local day) for this call site, manual scans included. Read-only."""
+    from django.db.models import Sum
+
+    from core.models import APIUsageLog
+    start = _today_start()
+    total = APIUsageLog.objects.filter(
+        call_site=CALL_SITE, timestamp__gte=start, timestamp__lt=start + timedelta(days=1),
+    ).aggregate(total=Sum('cost_usd'))['total']
+    return total or Decimal('0')
+
+
 def recover_stale_scans():
     """Worker scans left running for 10 minutes (a deploy or crash mid-call) are failed."""
     cutoff = timezone.now() - WORKER_STALE_AFTER
@@ -669,7 +685,7 @@ def recover_stale_scans():
 def process_scan_queue(seconds_left, manual_only=False):
     """
     Run queued scans, oldest first, until MAX_EXTRACTS_PER_RUN or ``seconds_left`` is spent. Automatic
-    scans stop at the daily cap (left queued); manual ones never do. Returns counts.
+    scans stop at the daily count or spend cap (left queued); manual ones never do. Returns counts.
     """
     from quote.services import app_settings
 
@@ -683,15 +699,17 @@ def process_scan_queue(seconds_left, manual_only=False):
     if not rows:
         return counts
     cap = app_settings.get('sonnet_daily_cap')
+    spend_cap = app_settings.get('scan_daily_spend_usd')
     used = auto_calls_today()
+    spent = spend_today()
     capped_logged = False
     started = time.monotonic()
     for scan_id, trigger in rows:
         if counts['processed'] >= MAX_EXTRACTS_PER_RUN or time.monotonic() >= deadline:
             break
-        if trigger == QuoteEmailScan.TRIGGER_AUTO and used >= cap:
+        if trigger == QuoteEmailScan.TRIGGER_AUTO and (used >= cap or spent >= spend_cap):
             if not capped_logged:
-                logger.info('quote_email_scan daily cap reached cap=%s', cap)
+                logger.info('quote_email_scan daily cap reached cap=%s spend_cap=%s', cap, spend_cap)
                 capped_logged = True
             continue
         claimed = QuoteEmailScan.objects.filter(pk=scan_id, status=QuoteEmailScan.STATUS_QUEUED).update(
@@ -713,6 +731,8 @@ def process_scan_queue(seconds_left, manual_only=False):
             continue
         if trigger == QuoteEmailScan.TRIGGER_AUTO and not scan.from_cache:
             used += 1
+        if not scan.from_cache:
+            spent = spend_today()
         counts['cached'] += int(scan.from_cache)
         counts['completed' if scan.status == QuoteEmailScan.STATUS_COMPLETED else 'failed'] += 1
     if counts['processed']:

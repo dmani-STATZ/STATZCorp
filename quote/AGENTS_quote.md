@@ -278,6 +278,23 @@ permission gating silently stops applying.
 - Worker gate: `email_scan.enabled()` reads `ScheduledTask` `process_quote_email_pipeline` `is_enabled`
   only (not the Settings switch). Manual scans still require that row; GET/POST 404/503 when off.
 
+### Quote Agent (`services/agent.py`, `views/agent.py`; design `quote/docs/Agent.md`)
+- **The agent writes only `quote_agent_*` rows.** Never `QuoteSupplierQuote`, `QuoteEmailSolLink`, `QuoteRFQ`,
+  `QuoteSolicitation` status or claims, leads, capabilities, or another app's table, and it never sends mail.
+  A guard test (`test_agent...test_the_agent_module_has_no_write_send_or_ai_path`) fails on those names.
+- **No model call in the agent.** It works from completed `QuoteEmailScan` results. If a future job needs
+  Claude, it goes through `core.anthropic_client` with its own call site and budget check, same as the scan.
+- **Shadow mode is the only mode.** Live mode (proposals shown to reps, Accept calls the real service as
+  the human) is a later phase. Don't surface proposals on rep pages until then.
+- The switch is the `agent_enabled` setting, read from the DB at the top of each run **and before each email**.
+  Keep both checks.
+- Matching never counts a rep's manual email link as "SOL in email". Only text in the email, the scan, or an
+  automatic link does. That keeps the demo number honest.
+- `__in` lookups go through `_chunks` (500). Line reads use `.values()` (never `select_related` on the
+  solicitation; it drags `pdf_blob`). List and CSV reads never load the email body.
+- Agent pages are superuser-only (`_superuser`), the drawer fragment has no inline `<script>`, and supplier text
+  is only ever auto-escaped.
+
 ### Email pipeline (manual scan, block sender, mailbox UI)
 - **Block values are derived server-side** in `email_triage.block_sender` / `blocklist.add_block`. Never
   trust a client-posted `value` (Settings or mailbox block modal).
@@ -300,7 +317,8 @@ permission gating silently stops applying.
   the duplicate-check skip and the redirect cannot disagree.
 - **Settings are read from the database on every use.** No cache, no module-level value. Adding a
   setting is a `REGISTRY` entry in `services/app_settings.py` only: no migration, no template edit.
-  An unknown key raises `KeyError`. `email_scan_enabled` stays `available=False` until background
+  An unknown key raises `KeyError`. `scan_daily_spend_usd` is enforced in `email_scan.process_scan_queue`
+  (automatic scans only) from `APIUsageLog`; keep it read-only (never `APIBudget.get()`). `email_scan_enabled` stays `available=False` until background
   scanning is built; the server refuses to change it. It is not the mailbox Scan quote flag.
 
 ## 5. Files That Commonly Need to Change Together

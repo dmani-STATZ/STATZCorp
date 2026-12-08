@@ -29,7 +29,8 @@ logger = logging.getLogger(__name__)
 
 TRUE_VALUES = {'true', 'on', '1', 'yes'}
 RECENT_TEST_SENDS = 20
-QUOTE_TASKS = ('archive_stale_solicitations', 'reconcile_bid_outcomes', 'process_quote_email_pipeline')
+QUOTE_TASKS = ('archive_stale_solicitations', 'reconcile_bid_outcomes', 'process_quote_email_pipeline',
+               'run_quote_agent')
 UNAVAILABLE_MESSAGE = "That setting isn't available yet."
 NOT_EDITABLE_MESSAGE = "That setting is set automatically and can't be changed here."
 CONFIRM_SCAN_FIELD = 'confirm_scan_on'
@@ -86,6 +87,18 @@ def _probability(value):
     return None
 
 
+def _dollars(value):
+    try:
+        number = Decimal(value)
+    except (InvalidOperation, TypeError):
+        return 'Enter a dollar amount from 0 to 100.'
+    if not number.is_finite() or not Decimal('0') <= number <= Decimal('100'):
+        return 'Enter a dollar amount from 0 to 100.'
+    if -number.as_tuple().exponent > 2:
+        return 'Use at most 2 decimal places.'
+    return None
+
+
 def _daily_cap(value):
     if not value.isdigit() or not 0 <= int(value) <= 1000:
         return 'Enter a whole number from 0 to 1000.'
@@ -99,7 +112,7 @@ class Setting:
     help: str
     kind: str                 # 'bool' | 'email' | 'decimal' | 'int' | 'datetime'
     default: object
-    section: str              # 'email_scan' | 'rfqs'
+    section: str              # 'email_scan' | 'rfqs' | 'agent'
     available: bool = True
     validator: Optional[Callable[[str], Optional[str]]] = None
     editable: bool = True     # False = written by code only, never by the Settings form
@@ -140,6 +153,13 @@ REGISTRY = {s.key: s for s in (
         kind='int', default=150, section='email_scan', validator=_daily_cap,
     ),
     Setting(
+        key='scan_daily_spend_usd',
+        label='Automatic scan spend per day ($)',
+        help="Automatic scans stop for the day once today's scan spend (manual scans included) reaches "
+             'this. Manual scans are never stopped. 0 stops automatic scans.',
+        kind='decimal', default=Decimal('2.00'), section='email_scan', validator=_dollars,
+    ),
+    Setting(
         key='rfq_test_mode',
         label='RFQ Test Mode',
         help='Every RFQ and packhouse request goes to the test recipient below instead of the supplier. '
@@ -152,9 +172,22 @@ REGISTRY = {s.key: s for s in (
         help='One address only. It cannot be a supplier or contact email.',
         kind='email', default='', section='rfqs', validator=_optional_test_recipient,
     ),
+    Setting(
+        key='agent_enabled',
+        label='Quote Agent (Shadow mode)',
+        help='The agent turns scanned supplier emails into the quotes it would have logged. It writes only '
+             'its own tables and never contacts a supplier.',
+        kind='bool', default=False, section='agent',
+    ),
+    Setting(
+        key='agent_enabled_at',
+        label='Agent on since',
+        help='Set when the agent is turned on. "Time to draft" counts only mail received after this.',
+        kind='datetime', default=None, section='agent', editable=False,
+    ),
 )}
 
-SECTIONS = {'email_scan': 'Email scanning', 'rfqs': 'RFQs'}
+SECTIONS = {'email_scan': 'Email scanning', 'rfqs': 'RFQs', 'agent': 'Quote Agent'}
 
 
 # ── Values ───────────────────────────────────────────────────────────────────
@@ -251,6 +284,8 @@ def _write(key, new, actor, now):
     if key == 'email_scan_enabled' and new == 'true':
         # Every OFF -> ON moves the cutoff: mail received while scanning was off is never auto-processed.
         _write('email_scan_enabled_at', _encode(REGISTRY['email_scan_enabled_at'], now), actor, now)
+    if key == 'agent_enabled' and new == 'true':
+        _write('agent_enabled_at', _encode(REGISTRY['agent_enabled_at'], now), actor, now)
     return True
 
 
@@ -414,8 +449,9 @@ def _triage_status():
 
 
 def _sonnet_status():
-    from quote.services.email_scan import auto_calls_today
-    return {'today': auto_calls_today(), 'cap': get('sonnet_daily_cap')}
+    from quote.services.email_scan import auto_calls_today, spend_today
+    return {'today': auto_calls_today(), 'cap': get('sonnet_daily_cap'),
+            'spend': spend_today(), 'spend_cap': get('scan_daily_spend_usd')}
 
 
 def status_snapshot():

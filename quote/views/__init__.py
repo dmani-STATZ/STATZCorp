@@ -1,3 +1,4 @@
+from .agent import agent_export, agent_page, agent_proposal, agent_rate, agent_toggle
 from .cages import cage_names
 from .bids import (
     bid_board,
@@ -62,6 +63,11 @@ from .solicitations import (
 )
 
 __all__ = [
+    'agent_export',
+    'agent_page',
+    'agent_proposal',
+    'agent_rate',
+    'agent_toggle',
     'capabilities',
     'capability_export',
     'capability_import_commit',

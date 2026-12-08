@@ -16,6 +16,7 @@ from intake.tasks.reconcile_award_ledger import reconcile_award_ledger_task
 from quote.tasks.archive_stale_solicitations import archive_stale_solicitations_task
 from quote.tasks.reconcile_bid_outcomes import reconcile_bid_outcomes_task
 from quote.tasks.process_quote_email_pipeline import process_quote_email_pipeline_task
+from quote.tasks.run_quote_agent import run_quote_agent_task
 from contracts.tasks.dfas_receipts import file_dfas_receipts
 
 logger = logging.getLogger("core.background_tasks")
@@ -32,6 +33,7 @@ TASK_FUNCTIONS = {
     "reconcile_bid_outcomes": reconcile_bid_outcomes_task,
     "file_dfas_receipts": file_dfas_receipts,
     "process_quote_email_pipeline": process_quote_email_pipeline_task,
+    "run_quote_agent": run_quote_agent_task,
 }
 
 

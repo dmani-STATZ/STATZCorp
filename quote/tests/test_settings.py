@@ -120,7 +120,9 @@ class StoreTests(TestCase):
         self.assertEqual(values, {'email_scan_enabled': False, 'email_scan_enabled_at': None,
                                   'jev_min_quote_probability': Decimal('0.20'),
                                   'jev_block_hold_probability': Decimal('0.50'), 'sonnet_daily_cap': 150,
-                                  'rfq_test_mode': False, 'rfq_test_recipient': TEST_ADDRESS})
+                                  'scan_daily_spend_usd': Decimal('2.00'),
+                                  'rfq_test_mode': False, 'rfq_test_recipient': TEST_ADDRESS,
+                                  'agent_enabled': False, 'agent_enabled_at': None})
 
 
 class TestRecipientTests(TestCase):

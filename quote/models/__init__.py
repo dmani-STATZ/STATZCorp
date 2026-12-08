@@ -6,6 +6,7 @@ tables. References into `dibbs` (Solicitation, SolicitationLine, DibbsAward) and
 `suppliers` (Supplier) are read-only -- the quote app never writes those rows.
 See AGENTS_quote.md.
 """
+from .agent import QuoteAgentProposal, QuoteAgentRun
 from .base import AuditModel
 from .bids import QuoteBid
 from .flis import QuoteFlisCage, QuoteFlisLoad, QuoteFlisPart
@@ -40,6 +41,8 @@ __all__ = [
     'AuditModel',
     'CLAIM_DURATION',
     'BidOutcome',
+    'QuoteAgentProposal',
+    'QuoteAgentRun',
     'QuoteBid',
     'QuoteCageExclusion',
     'QuoteCapabilityImport',

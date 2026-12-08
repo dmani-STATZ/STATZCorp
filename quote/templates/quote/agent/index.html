@@ -1,0 +1,268 @@
+{% extends "quote/base.html" %}
+
+{% block content %}
+<div class="row-between flex-wrap mb-3">
+  <div>
+    <h1 class="h4 mb-0">Quote Agent <span class="badge bg-body-secondary text-body border align-middle">Shadow mode</span></h1>
+    <div class="text-body-secondary small">
+      Reads the supplier replies in quotes@ and shows the quote it would have logged.
+      It saves nothing in the app and never contacts a supplier.
+    </div>
+  </div>
+  <div class="d-flex flex-wrap gap-2 align-items-center">
+    <div class="quote-time-selector" role="group" aria-label="Date range">
+      {% for d in day_choices %}
+      <a class="quote-time-pill {% if d == days %}active{% endif %}" href="?days={{ d }}">{% if d == 1 %}Today{% else %}{{ d }} days{% endif %}</a>
+      {% endfor %}
+    </div>
+    <a class="btn btn-outline-brand btn-sm" href="{% url 'quote:agent_export' %}?days={{ days }}">
+      <i class="bi bi-download"></i> Export CSV
+    </a>
+  </div>
+</div>
+
+<div class="card card-padded mb-3">
+  <div class="row-between flex-wrap gap-3">
+    <div>
+      <div class="fw-semibold">
+        {% if status.agent_enabled %}
+          <span class="badge text-bg-success">On</span> The agent is working
+          {% if status.agent_enabled_at %}<span class="text-body-secondary small">since {{ status.agent_enabled_at|date:"M j, g:i A" }}</span>{% endif %}
+        {% else %}
+          <span class="badge text-bg-secondary">Off</span> The agent is off
+        {% endif %}
+      </div>
+      <div class="small text-body-secondary mt-1">
+        {% if status.last_run %}
+          Last run {{ status.last_run.started_at|timesince }} ago:
+          {{ status.last_run.emails_seen }} email{{ status.last_run.emails_seen|pluralize }},
+          {{ status.last_run.proposals_created }} new, {{ status.last_run.proposals_updated }} updated{% if status.last_run.errors %}, <span class="text-danger">{{ status.last_run.errors }} error{{ status.last_run.errors|pluralize }}</span>{% endif %}.
+        {% else %}It hasn't done any work yet.{% endif %}
+        {% if status.backlog %} {{ status.backlog }} scanned email{{ status.backlog|pluralize }} waiting.{% endif %}
+        {% if status.task and not status.task.is_enabled %}<span class="text-danger">The run_quote_agent task is disabled.</span>{% endif %}
+      </div>
+    </div>
+    <form method="post" action="{% url 'quote:agent_toggle' %}" class="m-0">
+      {% csrf_token %}
+      <input type="hidden" name="days" value="{{ days }}">
+      {% if status.agent_enabled %}
+        <input type="hidden" name="on" value="0">
+        <button class="btn btn-outline-danger" type="submit"><i class="bi bi-stop-circle"></i> Turn the agent off</button>
+      {% else %}
+        <input type="hidden" name="on" value="1">
+        <button class="btn btn-primary" type="submit"><i class="bi bi-play-circle"></i> Turn the agent on</button>
+      {% endif %}
+    </form>
+  </div>
+  <hr class="my-2">
+  <div class="d-flex flex-wrap gap-4 small">
+    <div>
+      <span class="text-body-secondary">Email scanning:</span>
+      {% if status.email_scan_enabled %}on{% if status.email_scan_enabled_at %} since {{ status.email_scan_enabled_at|date:"M j" }}{% endif %}
+      {% else %}<span class="text-danger fw-semibold">off</span>{% endif %}
+    </div>
+    <div>
+      <span class="text-body-secondary">AI spend today:</span>
+      ${{ status.spend_today|floatformat:2 }} of ${{ status.scan_daily_spend_usd|floatformat:2 }}
+      &middot; {{ status.scans_today }} of {{ status.sonnet_daily_cap }} automatic scans
+    </div>
+    <div>
+      <span class="text-body-secondary">Anthropic balance:</span>
+      {% if status.balance is not None %}${{ status.balance|floatformat:2 }}{% else %}no budget on file{% endif %}
+    </div>
+    <div><a href="{% url 'quote:settings' %}">Scanning limits</a></div>
+  </div>
+  {% if status.agent_enabled and not status.email_scan_enabled %}
+  <div class="alert alert-warning py-2 mt-2 mb-0 small">
+    Email scanning is off, so there are no new scans for the agent to work from.
+    Turn it on under <a href="{% url 'quote:settings' %}">Settings</a>. It only scans mail that arrives after it's switched on.
+  </div>
+  {% endif %}
+</div>
+
+<div class="quote-kpi-row">
+  <div class="quote-kpi">
+    <div class="label">Quote replies read</div>
+    <div class="quote-kpi-value">{{ report.quotes }}</div>
+    <div class="quote-kpi-sub">{{ report.emails_received }} emails received &middot; {{ report.not_quote }} weren't quotes</div>
+  </div>
+  <div class="quote-kpi">
+    <div class="label">Ready to log</div>
+    <div class="quote-kpi-value quote-kpi-won">{{ report.ready }}</div>
+    <div class="quote-kpi-sub">Complete quote, matched to the SOL line</div>
+  </div>
+  <div class="quote-kpi">
+    <div class="label">Matched without a SOL #</div>
+    <div class="quote-kpi-value quote-kpi-rate">{{ report.no_sol }}</div>
+    <div class="quote-kpi-sub">{{ report.sol_in_email }} had the SOL in the email</div>
+  </div>
+  <div class="quote-kpi">
+    <div class="label">Needs a human</div>
+    <div class="quote-kpi-value quote-kpi-tight">{{ report.needs_human }}</div>
+    <div class="quote-kpi-sub">{{ report.not_matched }} couldn't be matched at all</div>
+  </div>
+  <div class="quote-kpi">
+    <div class="label">Spot-check accuracy</div>
+    <div class="quote-kpi-value">{% if report.accuracy is not None %}{{ report.accuracy }}%{% else %}—{% endif %}</div>
+    <div class="quote-kpi-sub">{{ report.rated }} checked: {{ report.correct }} right, {{ report.partly }} partly, {{ report.wrong }} wrong</div>
+  </div>
+  <div class="quote-kpi">
+    <div class="label">Time to draft</div>
+    <div class="quote-kpi-value">{% if report.median_minutes is not None %}{{ report.median_minutes }} min{% else %}—{% endif %}</div>
+    <div class="quote-kpi-sub">Median, email arriving to draft ready &middot; AI spend ${{ report.spend|floatformat:2 }}</div>
+  </div>
+</div>
+
+<div class="card card-padded mb-3">
+  <h2 class="h6">By day</h2>
+  <div class="table-responsive">
+    <table class="table table-sm align-middle mb-0">
+      <thead>
+        <tr>
+          <th>Day</th><th class="text-end">Emails in</th><th class="text-end">Quote replies</th>
+          <th class="text-end">Ready to log</th><th class="text-end">Matched without SOL</th>
+          <th class="text-end">Needs a human</th><th class="text-end">Not quotes</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for d in report.per_day %}
+        <tr>
+          <td>{{ d.day|date:"D M j" }}</td>
+          <td class="text-end">{{ d.received }}</td>
+          <td class="text-end">{{ d.quotes }}</td>
+          <td class="text-end">{{ d.ready }}</td>
+          <td class="text-end">{{ d.no_sol }}</td>
+          <td class="text-end">{{ d.needs_human }}</td>
+          <td class="text-end">{{ d.not_quote }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="row-between flex-wrap gap-2 mb-2">
+  <h2 class="h6 mb-0">What it would have logged</h2>
+  <div class="quote-pill-group" id="agentFilter">
+    <button type="button" class="quote-pill active" data-filter="all">All</button>
+    <button type="button" class="quote-pill" data-filter="ready">Ready</button>
+    <button type="button" class="quote-pill" data-filter="no_sol">Matched without SOL</button>
+    <button type="button" class="quote-pill" data-filter="needs_human">Needs a human</button>
+    <button type="button" class="quote-pill" data-filter="not_quote">Not a quote</button>
+    <button type="button" class="quote-pill" data-filter="unrated">Not checked yet</button>
+  </div>
+</div>
+<div class="card mb-3">
+  <div class="table-responsive">
+    <table class="table table-sm table-hover align-middle mb-0">
+      <thead>
+        <tr><th>Received</th><th>From</th><th>Supplier</th><th>SOLs</th><th>Result</th><th>How it matched</th><th>Check</th><th></th></tr>
+      </thead>
+      <tbody id="agentRows">
+      {% for r in rows %}
+        <tr data-status="{{ r.status }}" data-match="{{ r.match_method }}" data-rated="{% if r.rating %}1{% else %}0{% endif %}">
+          <td class="small text-nowrap">{{ r.email_received_at|date:"M j, g:i A" }}</td>
+          <td class="small">
+            {{ r.email__sender_email }}
+            <div class="text-body-secondary">{{ r.email__subject|truncatechars:70 }}</div>
+          </td>
+          <td class="small">{{ r.supplier__name|default:"—" }}</td>
+          <td class="font-monospace small">{{ r.sol_numbers|default:"—" }}</td>
+          <td>
+            {% if r.status == 'ready' %}<span class="badge text-bg-success">{{ r.status_label }}</span>
+            {% elif r.status == 'needs_human' %}<span class="badge text-bg-warning">{{ r.status_label }}</span>
+            {% else %}<span class="badge bg-body-secondary text-body border">{{ r.status_label }}</span>{% endif %}
+          </td>
+          <td class="small">{% if r.status != 'not_quote' %}{{ r.match_label }}{% else %}{{ r.doc_type_label }}{% endif %}</td>
+          <td class="small" data-rating-cell="{{ r.id }}">{{ r.rating_label|default:"—" }}</td>
+          <td class="text-end">
+            <button type="button" class="btn btn-outline-secondary btn-sm" data-proposal="{{ r.id }}">Review</button>
+          </td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="8" class="text-center text-body-secondary py-4">
+          Nothing yet for this range. The agent works on emails after the email scan reads them.
+        </td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="offcanvas offcanvas-end quote-forensic-drawer" tabindex="-1" id="agentDrawer" aria-labelledby="agentDrawerTitle">
+  <div class="offcanvas-header">
+    <h5 class="offcanvas-title" id="agentDrawerTitle">What the agent would have logged</h5>
+    <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close"></button>
+  </div>
+  <div class="offcanvas-body" id="agentDrawerBody"></div>
+</div>
+<form id="agentCsrf" class="d-none">{% csrf_token %}</form>
+{% endblock content %}
+
+{% block extra_js %}
+{{ block.super }}
+<script>
+(function () {
+  const DETAIL_URL = '{% url "quote:agent_proposal" 0 %}';
+  const RATE_URL = '{% url "quote:agent_rate" 0 %}';
+  const rows = document.getElementById('agentRows');
+  const drawerEl = document.getElementById('agentDrawer');
+  const out = document.getElementById('agentDrawerBody');
+  const csrf = document.querySelector('#agentCsrf [name=csrfmiddlewaretoken]').value;
+
+  function urlFor(base, id) { return base.replace('/0/', '/' + id + '/'); }
+
+  document.getElementById('agentFilter').addEventListener('click', e => {
+    const b = e.target.closest('[data-filter]'); if (!b) return;
+    const f = b.dataset.filter;
+    document.querySelectorAll('#agentFilter .quote-pill').forEach(p => p.classList.toggle('active', p === b));
+    rows.querySelectorAll('tr[data-status]').forEach(tr => {
+      const show = f === 'all'
+        || (f === 'no_sol' ? tr.dataset.match === 'no_sol'
+          : f === 'unrated' ? (tr.dataset.rated === '0' && tr.dataset.status !== 'not_quote')
+          : tr.dataset.status === f);
+      tr.classList.toggle('d-none', !show);
+    });
+  });
+
+  function open(id) {
+    out.innerHTML = '<div class="text-body-secondary">Loading&hellip;</div>';
+    bootstrap.Offcanvas.getOrCreateInstance(drawerEl).show();
+    fetch(urlFor(DETAIL_URL, id), { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+      .then(r => (r.ok && !r.redirected) ? r.text() : Promise.reject(r.status))
+      .then(html => { out.innerHTML = html; })
+      .catch(() => { out.innerHTML = '<div class="text-danger">Could not load this one.</div>'; });
+  }
+
+  rows.addEventListener('click', e => {
+    const b = e.target.closest('[data-proposal]'); if (!b) return;
+    open(b.dataset.proposal);
+  });
+
+  out.addEventListener('click', e => {
+    const b = e.target.closest('[data-rate]'); if (!b) return;
+    const form = b.closest('[data-rate-form]');
+    const id = form.dataset.rateForm;
+    const msg = form.querySelector('[data-rate-msg]');
+    const body = new URLSearchParams({ rating: b.dataset.rate, note: form.querySelector('textarea').value });
+    msg.textContent = 'Saving…';
+    fetch(urlFor(RATE_URL, id), {
+      method: 'POST', body,
+      headers: { 'X-CSRFToken': csrf, 'X-Requested-With': 'XMLHttpRequest' },
+    })
+      .then(r => r.json().then(data => ({ ok: r.ok, data })))
+      .then(({ ok, data }) => {
+        if (!ok || !data.ok) { msg.textContent = (data && data.error) || 'Could not save.'; return; }
+        msg.textContent = data.rating ? 'Saved: ' + data.label : 'Cleared.';
+        form.querySelectorAll('[data-rate]').forEach(x => x.classList.toggle('active', x.dataset.rate === data.rating));
+        const cell = rows.querySelector('[data-rating-cell="' + id + '"]');
+        if (cell) {
+          cell.textContent = data.label || '—';
+          cell.closest('tr').dataset.rated = data.rating ? '1' : '0';
+        }
+      })
+      .catch(() => { msg.textContent = 'Could not save.'; });
+  });
+})();
+</script>
+{% endblock extra_js %}

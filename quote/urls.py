@@ -83,6 +83,11 @@ urlpatterns = [
     path('rfq/send/<int:supplier_id>/', views.rfq_send, name='rfq_send'),
     path('rfq/<int:rfq_id>/remove/', views.rfq_remove, name='rfq_remove'),
     # Settings (superuser only; the views enforce it)
+    path('agent/', views.agent_page, name='agent'),
+    path('agent/toggle/', views.agent_toggle, name='agent_toggle'),
+    path('agent/export/', views.agent_export, name='agent_export'),
+    path('agent/proposals/<int:proposal_id>/', views.agent_proposal, name='agent_proposal'),
+    path('agent/proposals/<int:proposal_id>/rate/', views.agent_rate, name='agent_rate'),
     path('settings/', views.settings_page, name='settings'),
     path('settings/save/', views.settings_save, name='settings_save'),
     path('settings/blocks/add/', views.settings_block_add, name='settings_block_add'),
