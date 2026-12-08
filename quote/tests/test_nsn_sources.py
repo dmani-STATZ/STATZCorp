@@ -302,8 +302,21 @@ class NsnSourcesViewTests(TestCase):
         response = self.client.get(reverse('quote:nsn_sources'))
         self.assertContains(response, 'id="flisHelpModal"')
         self.assertContains(response, 'data-bs-target="#flisHelpModal"')
-        for text in ('/home/flis/', 'File Manager', '--dry-run', 'rm -rf /home/flis/*',
-                     '/tmp/antenv/bin/python manage.py load_flis --part /home/flis/V_FLIS_PART.CSV --cage /home/flis/P_CAGE.CSV'):
+        part_load = (
+            'python manage.py load_flis --part /home/flis/V_FLIS_PART.CSV '
+            '--cage /home/flis/P_CAGE.CSV --by "Your Name"'
+        )
+        packaging_load = 'python manage.py load_flis_packaging --dir /home/flis --by "Your Name"'
+        for text in (
+            '/home/flis/',
+            'File Manager',
+            'rm -rf /home/flis/*',
+            'Freight_Packaging.zip',
+            f'>{part_load} --dry-run</pre>',
+            f'>{part_load}</pre>',
+            f'>{packaging_load} --dry-run</pre>',
+            f'>nohup {packaging_load} &gt; /home/flis/packaging.log 2&gt;&amp;1 &amp;</pre>',
+        ):
             self.assertContains(response, text)
         summary = self.client.get(reverse('quote:nsn_sources_panel', args=[NSN, 'summary']))
         self.assertContains(summary, 'data-bs-target="#flisHelpModal"', count=2)  # no-load warning + DLA catalog row
