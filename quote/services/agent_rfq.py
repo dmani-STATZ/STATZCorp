@@ -40,7 +40,7 @@ from quote.models import (
 )
 from quote.services import app_settings
 from quote.services.outcomes import our_cages
-from quote.services.queue import latest_unit_costs
+from quote.services.queue import SET_ASIDE_LABELS, latest_unit_costs
 from quote.services.rfq import compose_message, resolve_recipients
 from quote.services.supplier_research import _award_queryset
 
@@ -90,11 +90,22 @@ def cutoff_date():
     return start - timedelta(days=1)
 
 
+def selected_set_asides():
+    """The set-aside codes the agent works (setting ``agent_rfq_set_asides``; Unrestricted off by default)."""
+    return tuple(app_settings.get('agent_rfq_set_asides'))
+
+
+def _in_scope(qs):
+    """Plans for the set-asides currently ticked. Unticking hides plans; it never deletes them."""
+    return qs.filter(set_aside__in=selected_set_asides())
+
+
 def pending(limit=MAX_PER_RUN, today=None):
     """[solicitation dict] imported since the cutoff, still open, with no plan yet. Oldest import first."""
     today = today or timezone.localdate()
     cutoff = cutoff_date()
-    sols = list(Solicitation.objects.filter(import_date__gte=cutoff, return_by_date__gte=today)
+    sols = list(Solicitation.objects.filter(import_date__gte=cutoff, return_by_date__gte=today,
+                                            small_business_set_aside__in=selected_set_asides())
                 .order_by('import_date', 'id')
                 .values('id', 'solicitation_number', 'import_date', 'return_by_date', 'small_business_set_aside'))
     done = set(QuoteAgentRfqPlan.objects.filter(import_date__gte=cutoff).values_list('solicitation_number', flat=True))
@@ -238,6 +249,7 @@ def build_plan(sol, ctx):
     base = {
         'solicitation_number': sol['solicitation_number'], 'import_date': sol['import_date'],
         'return_by_date': sol['return_by_date'], 'line_count': len(lines),
+        'set_aside': (sol.get('small_business_set_aside') or '')[:1].upper(),
         'est_value': est.quantize(CENT) if est else None,
     }
     lines_out = [{'id': ln['id'], 'line_number': ln['line_number'] or '', 'nsn': ln['nsn'],
@@ -373,7 +385,7 @@ def report(days, today=None):
     """Scorecard by the day the solicitations were imported."""
     today = today or timezone.localdate()
     first = _first_day(days, today)
-    rows = list(QuoteAgentRfqPlan.objects.filter(import_date__gte=first).values(
+    rows = list(_in_scope(QuoteAgentRfqPlan.objects.filter(import_date__gte=first)).values(
         'import_date', 'status', 'skip_reason', 'supplier_count', 'had_capability_match', 'est_value', 'rating',
         'payload_json'))
     baselines = {b['day']: b for b in QuoteAgentBaseline.objects.filter(day__gte=first).values(
@@ -432,17 +444,18 @@ def plan_rows(days, today=None):
     statuses = dict(QuoteAgentRfqPlan.STATUS_CHOICES)
     skips = dict(QuoteAgentRfqPlan.SKIP_CHOICES)
     ratings = dict(QuoteAgentProposal.RATING_CHOICES)
-    rows = list(QuoteAgentRfqPlan.objects.filter(import_date__gte=_first_day(days, today))
+    rows = list(_in_scope(QuoteAgentRfqPlan.objects.filter(import_date__gte=_first_day(days, today)))
                 .order_by('-import_date', 'return_by_date', 'id')
                 .values('id', 'solicitation_number', 'import_date', 'return_by_date', 'status', 'skip_reason',
                         'line_count', 'supplier_count', 'candidate_count', 'had_capability_match', 'est_value',
-                        'rating', 'payload_json')[:LIST_LIMIT])
+                        'rating', 'set_aside', 'payload_json')[:LIST_LIMIT])
     for row in rows:
         payload = _loads(row.pop('payload_json'), {})
         row['supplier_names'] = ', '.join(s['name'] for s in payload.get('suppliers') or [])
         row['status_label'] = statuses.get(row['status'], row['status'])
         row['skip_label'] = skips.get(row['skip_reason'], '')
         row['rating_label'] = ratings.get(row['rating'], '')
+        row['set_aside_label'] = SET_ASIDE_LABELS.get(row['set_aside'], row['set_aside'] or '—')
     return rows
 
 
@@ -477,10 +490,12 @@ def status():
         cutoff=cutoff_date() if values['agent_rfq_enabled'] else None,
         backlog=len(pending(limit=100_000)) if values['agent_rfq_enabled'] else None,
         recent_baselines=list(QuoteAgentBaseline.objects.order_by('-day')[:7]),
+        set_aside_options=[{'code': code, 'label': label, 'on': code in selected_set_asides()}
+                           for code, label in SET_ASIDE_LABELS.items()],
     )
 
 
-EXPORT_HEADER = ['Imported', 'SOL', 'Due', 'Result', 'Why skipped', 'Lines', 'Suppliers it would RFQ',
+EXPORT_HEADER = ['Imported', 'SOL', 'Set-aside', 'Due', 'Result', 'Why skipped', 'Lines', 'Suppliers it would RFQ',
                  'Supplier count', 'Est. value', 'Found without a capability match', 'Rating', 'Rating note']
 
 
@@ -495,15 +510,17 @@ def export_rows(days, today=None):
     skips = dict(QuoteAgentRfqPlan.SKIP_CHOICES)
     ratings = dict(QuoteAgentProposal.RATING_CHOICES)
     yield EXPORT_HEADER
-    rows = list(QuoteAgentRfqPlan.objects.filter(import_date__gte=_first_day(days, today))
+    rows = list(_in_scope(QuoteAgentRfqPlan.objects.filter(import_date__gte=_first_day(days, today)))
                 .order_by('-import_date', 'solicitation_number')
-                .values('import_date', 'solicitation_number', 'return_by_date', 'status', 'skip_reason', 'line_count',
+                .values('import_date', 'solicitation_number', 'set_aside', 'return_by_date', 'status', 'skip_reason',
+                        'line_count',
                         'payload_json', 'supplier_count', 'est_value', 'had_capability_match', 'rating',
                         'rating_note'))
     for r in rows:
         names = '; '.join(s['name'] for s in _loads(r['payload_json'], {}).get('suppliers') or [])
         yield [_cell(v) for v in (
-            r['import_date'], r['solicitation_number'], r['return_by_date'] or '',
+            r['import_date'], r['solicitation_number'], SET_ASIDE_LABELS.get(r['set_aside'], r['set_aside']),
+            r['return_by_date'] or '',
             statuses.get(r['status'], r['status']), skips.get(r['skip_reason'], ''), r['line_count'], names,
             r['supplier_count'], r['est_value'] if r['est_value'] is not None else '',
             'yes' if r['status'] == QuoteAgentRfqPlan.STATUS_WOULD_RFQ and not r['had_capability_match'] else '',

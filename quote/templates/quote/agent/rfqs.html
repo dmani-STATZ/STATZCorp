@@ -44,6 +44,21 @@
             {% if status.task and not status.task.is_enabled %}<span class="text-danger">The run_quote_agent task is disabled.</span>{% endif %}
           </div>
           <div class="small text-body-secondary mt-1">Costs nothing to run: no AI calls, just the data already in the app.</div>
+          <form method="post" action="{% url 'quote:agent_rfq_set_asides' %}" class="mt-2">
+            {% csrf_token %}
+            <input type="hidden" name="days" value="{{ days }}">
+            <div class="small fw-semibold mb-1">Set-asides it works</div>
+            <div class="d-flex flex-wrap gap-3 align-items-center">
+              {% for opt in status.set_aside_options %}
+              <div class="form-check form-check-inline m-0">
+                <input class="form-check-input" type="checkbox" name="set_aside" value="{{ opt.code }}"
+                       id="sa{{ opt.code }}" {% if opt.on %}checked{% endif %}>
+                <label class="form-check-label small" for="sa{{ opt.code }}">{{ opt.label }}</label>
+              </div>
+              {% endfor %}
+              <button class="btn btn-outline-brand btn-sm" type="submit">Save</button>
+            </div>
+          </form>
         </div>
         <form method="post" action="{% url 'quote:agent_rfq_toggle' %}" class="m-0">
           {% csrf_token %}
@@ -177,12 +192,13 @@
   <div class="table-responsive">
     <table class="table table-sm table-hover align-middle mb-0">
       <thead>
-        <tr><th>SOL</th><th>Came in</th><th>Due</th><th>Result</th><th>Suppliers it would RFQ</th><th class="text-end">Est. value</th><th>Check</th><th></th></tr>
+        <tr><th>SOL</th><th>Set-aside</th><th>Came in</th><th>Due</th><th>Result</th><th>Suppliers it would RFQ</th><th class="text-end">Est. value</th><th>Check</th><th></th></tr>
       </thead>
       <tbody id="agentRows">
       {% for r in rows %}
         <tr data-status="{{ r.status }}" data-rescued="{% if r.status == 'would_rfq' and not r.had_capability_match %}1{% else %}0{% endif %}" data-rated="{% if r.rating %}1{% else %}0{% endif %}">
           <td class="font-monospace small">{{ r.solicitation_number }}</td>
+          <td class="small">{{ r.set_aside_label }}</td>
           <td class="small text-nowrap">{{ r.import_date|date:"M j" }}</td>
           <td class="small text-nowrap">{{ r.return_by_date|date:"M j"|default:"—" }}</td>
           <td>
@@ -195,7 +211,7 @@
           <td class="text-end"><button type="button" class="btn btn-outline-secondary btn-sm" data-plan="{{ r.id }}">Review</button></td>
         </tr>
       {% empty %}
-        <tr><td colspan="8" class="text-center text-body-secondary py-4">
+        <tr><td colspan="9" class="text-center text-body-secondary py-4">
           Nothing yet for this range. Turn it on; it picks up solicitations as the DIBBS import brings them in.
         </td></tr>
       {% endfor %}

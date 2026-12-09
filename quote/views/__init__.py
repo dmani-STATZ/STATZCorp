@@ -8,6 +8,7 @@ from .agent import (
     agent_rfq_page,
     agent_rfq_plan,
     agent_rfq_rate,
+    agent_rfq_set_asides,
     agent_rfq_toggle,
     agent_toggle,
 )
@@ -84,6 +85,7 @@ __all__ = [
     'agent_rfq_page',
     'agent_rfq_plan',
     'agent_rfq_rate',
+    'agent_rfq_set_asides',
     'agent_rfq_toggle',
     'agent_toggle',
     'capabilities',

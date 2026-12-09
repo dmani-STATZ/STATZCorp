@@ -123,7 +123,7 @@ def compose_message(supplier, rfqs, user):
         f'Hello {contact},\n\n'
         'STATZ Corporation is requesting a quote on the item(s) below. Please reply '
         'to this email with your unit price, lead time (days ARO), part number and '
-        'CAGE offered, minimum order quantity, and payment terms. Please keep the '
+        'CAGE offered, and minimum order quantity. Please keep the '
         'SOL number in your reply.\n\n'
         + '\n\n---\n\n'.join(blocks)
         + f'\n\nThank you,\n{sender_name}\nSTATZ Corporation'

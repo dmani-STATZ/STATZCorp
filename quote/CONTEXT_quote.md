@@ -497,7 +497,10 @@ simulation. **Nothing is sent and no `QuoteRFQ` row is created.**
    `run_quote_agent` task as the inbox job (each job in its own try; the RFQ job has a 45 s budget and does at
    most 300 SOLs per run). No AI call.
 2. Scope: open solicitations (`return_by_date >= today`) imported from the day before the switch went on, with
-   no plan yet. One `QuoteAgentRfqPlan` per SOL, keyed by SOL number (no FK into `dibbs`).
+   no plan yet, **whose set-aside is ticked** (`agent_rfq_set_asides`, checkboxes under the switch; default is
+   every code except N / Unrestricted, because the team doesn't RFQ unrestricted SOLs; a blank code is never
+   worked). Each plan stores its `set_aside`, and the report, list and CSV count only ticked codes. Unticking
+   hides plans, it doesn't delete them; ticking a new code picks up its SOLs on the next run. One `QuoteAgentRfqPlan` per SOL, keyed by SOL number (no FK into `dibbs`).
 3. Picks up to 5 directory suppliers (not archived, not on probation, never our CAGEs) by score: capability
    NSN match or a rep's manual match 40, approved source for the NSN 30, DLA winner on the NSN in the last
    3 years (non-faux `DibbsAward`) 20 + 2 per win up to 5, FSC match 15. A supplier needs a recipient from
@@ -664,7 +667,7 @@ simulation. **Nothing is sent and no `QuoteRFQ` row is created.**
 | `quote:agent_rate` | `/quote/agent/proposals/<id>/rate/` | POST `rating` (correct / partly / wrong / blank = clear), `note` → JSON |
 | `quote:agent_export` | `/quote/agent/export/?days=` | CSV (formula cells neutralized) |
 | `quote:agent_rfqs` | `/quote/agent/rfqs/?days=` | Phase 1 agent page, superuser else 403 |
-| `quote:agent_rfq_toggle` / `agent_rfq_baseline` | `/quote/agent/rfqs/toggle/` / `baseline/` | POST, redirect |
+| `quote:agent_rfq_toggle` / `agent_rfq_set_asides` / `agent_rfq_baseline` | `/quote/agent/rfqs/toggle/` / `set-asides/` / `baseline/` | POST, redirect |
 | `quote:agent_rfq_plan` / `agent_rfq_rate` | `/quote/agent/rfqs/<id>/` / `rate/` | drawer fragment / POST JSON |
 | `quote:agent_rfq_export` | `/quote/agent/rfqs/export/?days=` | CSV |
 | `quote:lead_activity_add` | `/quote/leads/<cage>/activity/` | POST `kind` (CALL / EMAIL / WEB_FORM / NOTE), `summary`, optional `contact_id`, `nsn`, `sol_number` |
@@ -847,6 +850,7 @@ Run `python manage.py test quote dibbs`.
 - `0018_quote_agent` — `QuoteAgentRun`, `QuoteAgentProposal`. Additive only.
 - `0019_seed_quote_agent_task` — `ScheduledTask` row for `run_quote_agent` (does nothing until switched on).
 - `0020_quote_agent_rfq` — `QuoteAgentRfqPlan`, `QuoteAgentBaseline`, `QuoteAgentRun.job` choice `rfq`. Additive.
+- `0021_agent_rfq_plan_set_aside` — `QuoteAgentRfqPlan.set_aside` (indexed), backfilled from each plan's payload.
 - `products/migrations/0005` added the NSN dimension provenance fields.
 
 ## 17. Known Gaps

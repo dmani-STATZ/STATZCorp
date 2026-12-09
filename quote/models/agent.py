@@ -138,6 +138,8 @@ class QuoteAgentRfqPlan(models.Model):
     solicitation_number = models.CharField(max_length=13, unique=True)
     import_date = models.DateField(db_index=True)
     return_by_date = models.DateField(null=True, blank=True)
+    set_aside = models.CharField(max_length=1, blank=True, default='', db_index=True,
+                                 help_text="The SOL's DIBBS set-aside code (N = unrestricted).")
     status = models.CharField(max_length=10, choices=STATUS_CHOICES)
     skip_reason = models.CharField(max_length=12, choices=SKIP_CHOICES, blank=True, default='')
     line_count = models.PositiveSmallIntegerField(default=0)

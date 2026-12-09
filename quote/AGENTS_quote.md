@@ -288,6 +288,8 @@ permission gating silently stops applying.
   and never moves a solicitation's status.** Draft emails come from `rfq.compose_message` on *unsaved* `QuoteRFQ`
   objects. `QuoteAgentRfqPlan` is keyed by SOL number with no FK into `dibbs`, so the import-batch delete isn't
   blocked. Don't add one. Award reads go through `supplier_research._award_queryset` (excludes faux awards).
+  Every plan read for the page (report, list, CSV) goes through `agent_rfq._in_scope` (ticked set-asides only).
+  The `codes` setting kind (`agent_rfq_set_asides`) stores sorted codes comma-joined and reads back a tuple.
 - **Shadow mode is the only mode.** Live mode (proposals shown to reps, Accept calls the real service as
   the human) is a later phase. Don't surface proposals on rep pages until then.
 - The switch is the `agent_enabled` setting, read from the DB at the top of each run **and before each email**.

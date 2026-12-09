@@ -48,8 +48,9 @@ class RfqBase(TestCase):
         self.maker = Supplier.objects.create(name='Maker Inc', cage_code='22222', business_email='sales@maker.example')
         self.winner = Supplier.objects.create(name='Winner LLC', cage_code='33333', primary_email='hi@winner.example')
 
-    def make_sol(self, number, nsn=NSN, quantity=100, due_in=20, imported=None):
+    def make_sol(self, number, nsn=NSN, quantity=100, due_in=20, imported=None, set_aside='R'):
         sol = Solicitation.objects.create(solicitation_number=number, import_batch=self.batch,
+                                          small_business_set_aside=set_aside,
                                           import_date=imported or self.today,
                                           return_by_date=self.today + timedelta(days=due_in))
         line = SolicitationLine.objects.create(solicitation=sol, nsn=nsn, fsc=nsn[:4], quantity=quantity,
@@ -197,6 +198,42 @@ class RunTests(RfqBase):
             self.assertFalse(name in code, name)
 
 
+class SetAsideTests(RfqBase):
+    def test_unrestricted_is_skipped_by_default_and_ticking_it_picks_it_up(self):
+        open_market, _ = self.make_sol('SPE7M227T0400', set_aside='N')
+        small_biz, _ = self.make_sol('SPE7M227T0401', set_aside='Y')
+        blank, _ = self.make_sol('SPE7M227T0402', set_aside=None)
+        self.turn_on()
+        agent_rfq.run_once()
+        planned = set(QuoteAgentRfqPlan.objects.values_list('solicitation_number', 'set_aside'))
+        self.assertEqual(planned, {(self.sol.solicitation_number, 'R'), (small_biz.solicitation_number, 'Y')})
+
+        app_settings.set_value('agent_rfq_set_asides', ['N', 'R', 'Y'], self.user)
+        agent_rfq.run_once()
+        self.assertTrue(QuoteAgentRfqPlan.objects.filter(solicitation_number=open_market.solicitation_number,
+                                                         set_aside='N').exists())
+        self.assertFalse(QuoteAgentRfqPlan.objects.filter(solicitation_number=blank.solicitation_number).exists())
+
+    def test_unticking_hides_plans_from_the_numbers_without_deleting_them(self):
+        self.make_sol('SPE7M227T0410', set_aside='Y')
+        self.turn_on()
+        agent_rfq.run_once()
+        self.assertEqual(agent_rfq.report(7)['sols'], 2)
+        app_settings.set_value('agent_rfq_set_asides', ['R'], self.user)
+        self.assertEqual(agent_rfq.report(7)['sols'], 1)
+        self.assertEqual([r['solicitation_number'] for r in agent_rfq.plan_rows(7)], [self.sol.solicitation_number])
+        self.assertEqual(sum(1 for _ in agent_rfq.export_rows(7)), 2)   # header + the SDVOSB one
+        self.assertEqual(QuoteAgentRfqPlan.objects.count(), 2)
+
+    def test_the_setting_is_canonical_and_needs_at_least_one_known_code(self):
+        app_settings.set_value('agent_rfq_set_asides', ['y', 'R', 'Y'], self.user)
+        self.assertEqual(app_settings.get('agent_rfq_set_asides'), ('R', 'Y'))
+        for bad in ([], ['Q']):
+            with self.assertRaises(app_settings.SettingInvalid):
+                app_settings.set_value('agent_rfq_set_asides', bad, self.user)
+        self.assertEqual(app_settings.get('agent_rfq_set_asides'), ('R', 'Y'))
+
+
 class DraftAndReportTests(RfqBase):
     def test_draft_email_is_the_real_template_and_report_counts_one_email_per_supplier(self):
         second, _ = self.make_sol('SPE7M227T0300')
@@ -239,6 +276,7 @@ class ViewTests(RfqBase):
         for method, url, data in (
             ('get', reverse('quote:agent_rfqs'), None),
             ('post', reverse('quote:agent_rfq_toggle'), {'on': '0'}),
+            ('post', reverse('quote:agent_rfq_set_asides'), {'set_aside': ['N']}),
             ('post', reverse('quote:agent_rfq_baseline'), {'day': self.today.isoformat(), 'team_rfqs': '5'}),
             ('get', reverse('quote:agent_rfq_plan', args=[self.p.pk]), None),
             ('post', reverse('quote:agent_rfq_rate', args=[self.p.pk]), {'rating': 'correct'}),
@@ -265,6 +303,12 @@ class ViewTests(RfqBase):
         csv_text = self.client.get(reverse('quote:agent_rfq_export')).content.decode('utf-8-sig')
         self.assertIn('SPE7M227T0455', csv_text)
         self.assertIn('Capable Co', csv_text)
+
+        self.client.post(reverse('quote:agent_rfq_set_asides'), {'set_aside': ['R', 'A']})
+        self.assertEqual(app_settings.get('agent_rfq_set_asides'), ('A', 'R'))
+        self.client.post(reverse('quote:agent_rfq_set_asides'), {})
+        self.assertEqual(app_settings.get('agent_rfq_set_asides'), ('A', 'R'))   # nothing ticked is refused
+        self.assertContains(self.client.get(reverse('quote:agent_rfqs')), 'Set-asides it works')
 
         self.client.post(reverse('quote:agent_rfq_toggle'), {'on': '0'})
         self.assertFalse(app_settings.get('agent_rfq_enabled'))

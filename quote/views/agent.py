@@ -127,6 +127,20 @@ def agent_rfq_toggle(request):
 
 @login_required
 @require_POST
+def agent_rfq_set_asides(request):
+    """POST /quote/agent/rfqs/set-asides/ (set_aside=<code>, repeated) -- which set-asides it works. Audited."""
+    _superuser(request)
+    try:
+        app_settings.set_value('agent_rfq_set_asides', request.POST.getlist('set_aside'), request.user)
+    except app_settings.SettingInvalid as exc:
+        messages.error(request, str(exc))
+    else:
+        messages.success(request, 'Saved. The numbers below now count only the ticked set-asides.')
+    return redirect(f"{reverse('quote:agent_rfqs')}?days={agent_rfq.clean_days(request.POST.get('days'))}")
+
+
+@login_required
+@require_POST
 def agent_rfq_baseline(request):
     """POST /quote/agent/rfqs/baseline/ (day, team_rfqs, team_sols, note) -- the team's number, typed in."""
     _superuser(request)

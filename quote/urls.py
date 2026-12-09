@@ -90,6 +90,7 @@ urlpatterns = [
     path('agent/proposals/<int:proposal_id>/rate/', views.agent_rate, name='agent_rate'),
     path('agent/rfqs/', views.agent_rfq_page, name='agent_rfqs'),
     path('agent/rfqs/toggle/', views.agent_rfq_toggle, name='agent_rfq_toggle'),
+    path('agent/rfqs/set-asides/', views.agent_rfq_set_asides, name='agent_rfq_set_asides'),
     path('agent/rfqs/baseline/', views.agent_rfq_baseline, name='agent_rfq_baseline'),
     path('agent/rfqs/export/', views.agent_rfq_export, name='agent_rfq_export'),
     path('agent/rfqs/<int:plan_id>/', views.agent_rfq_plan, name='agent_rfq_plan'),

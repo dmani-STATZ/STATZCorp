@@ -99,6 +99,18 @@ def _dollars(value):
     return None
 
 
+def _set_aside_codes(value):
+    from quote.services.queue import SET_ASIDE_LABELS
+
+    codes = [c for c in value.split(',') if c]
+    if not codes:
+        return 'Tick at least one set-aside.'
+    unknown = [c for c in codes if c not in SET_ASIDE_LABELS]
+    if unknown:
+        return f"Unknown set-aside code: {', '.join(unknown)}."
+    return None
+
+
 def _daily_cap(value):
     if not value.isdigit() or not 0 <= int(value) <= 1000:
         return 'Enter a whole number from 0 to 1000.'
@@ -110,7 +122,7 @@ class Setting:
     key: str
     label: str
     help: str
-    kind: str                 # 'bool' | 'email' | 'decimal' | 'int' | 'datetime'
+    kind: str                 # 'bool' | 'email' | 'decimal' | 'int' | 'datetime' | 'codes' (tuple of codes)
     default: object
     section: str              # 'email_scan' | 'rfqs' | 'agent'
     available: bool = True
@@ -198,6 +210,12 @@ REGISTRY = {s.key: s for s in (
         help='Set when the RFQ job is turned on. It works solicitations imported from the day before this on.',
         kind='datetime', default=None, section='agent', editable=False,
     ),
+    Setting(
+        key='agent_rfq_set_asides',
+        label='Set-asides the RFQ agent works',
+        help="Solicitations with any other set-aside are left alone. Unrestricted is off: the team doesn't RFQ those.",
+        kind='codes', default=('Y', 'H', 'R', 'L', 'A', 'E'), section='agent', validator=_set_aside_codes,
+    ),
 )}
 
 SECTIONS = {'email_scan': 'Email scanning', 'rfqs': 'RFQs', 'agent': 'Quote Agent'}
@@ -210,6 +228,8 @@ def _encode(spec, value):
         return 'true' if value else 'false'
     if spec.kind == 'datetime':
         return value.isoformat() if value else ''
+    if spec.kind == 'codes':
+        return ','.join(value or ())
     if value is None:
         return ''
     return str(value)
@@ -227,6 +247,8 @@ def _decode(spec, text):
         return spec.default
     if spec.kind == 'datetime':
         return parse_datetime(text) if text else None
+    if spec.kind == 'codes':
+        return tuple(c for c in text.split(',') if c)
     return text
 
 
@@ -236,6 +258,18 @@ def _clean(spec, raw):
         if isinstance(raw, bool):
             return _encode(spec, raw)
         return _encode(spec, str(raw or '').strip().lower() in TRUE_VALUES)
+    if spec.kind == 'codes':
+        items = raw if isinstance(raw, (list, tuple)) else str(raw or '').split(',')
+        codes = []
+        for item in items:
+            code = str(item).strip().upper()
+            if code and code not in codes:
+                codes.append(code)
+        value = ','.join(sorted(codes))
+        error = spec.validator(value) if spec.validator else None
+        if error:
+            raise SettingInvalid(error)
+        return value
     value = '' if raw is None else str(raw).strip().lower()
     error = spec.validator(value) if spec.validator else None
     if error:
@@ -352,10 +386,12 @@ def save_section(section, post_data, user):
             if spec.key in post_data:
                 errors[spec.key] = UNAVAILABLE_MESSAGE if not spec.available else NOT_EDITABLE_MESSAGE
             continue
-        if spec.kind != 'bool' and spec.key not in post_data:
+        if spec.kind not in ('bool', 'codes') and spec.key not in post_data:
             continue
+        raw = (post_data.getlist(spec.key) if spec.kind == 'codes' and hasattr(post_data, 'getlist')
+               else post_data.get(spec.key))
         try:
-            values[spec.key] = _clean(spec, post_data.get(spec.key))
+            values[spec.key] = _clean(spec, raw)
         except SettingInvalid as exc:
             errors[spec.key] = str(exc)
             values[spec.key] = str(post_data.get(spec.key) or '')
