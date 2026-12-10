@@ -226,7 +226,7 @@ class InputTests(PipelineBase):
             self.attach(email, f'q{i}.pdf', make_pdf(QUOTE_PDF_TEXT + ' ' + 'z' * 200))
         state, _ = email_triage.build_state(email)
         self.assertLessEqual(len(state), email_triage.STATE_MAX_CHARS)
-        self.assertIn('PDF text:', state)
+        self.assertIn('Attachment text:', state)
 
     def test_pdf_from_bytes_at_most_three_and_images_ignored(self):
         email = self.make_email()
@@ -241,6 +241,16 @@ class InputTests(PipelineBase):
         self.assertIn('unit price 9.20', state)
         self.assertIn('Extra document number 1', state)
         self.assertNotIn('Extra document number 2', state)
+
+    def test_spreadsheet_text_reaches_jev(self):
+        from quote.tests.test_attachment_text import ADEPT_ROWS, make_xlsx
+
+        email = self.make_email()
+        self.attach(email, 'quotes.xlsx', make_xlsx(ADEPT_ROWS))
+        state, unreadable = email_triage.build_state(email)
+        self.assertFalse(unreadable)
+        self.assertIn('quotes.xlsx (xlsx)', state)
+        self.assertIn('SPE4A627T157F | 5306-01-414-4934', state)
 
     def test_encrypted_and_textless_pdfs_are_unreadable(self):
         for data in (blank_pdf(), blank_pdf(encrypted=True), b'%PDF-1.4 garbage'):

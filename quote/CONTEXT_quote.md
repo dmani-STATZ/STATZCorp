@@ -360,7 +360,8 @@ modal). They are now first-class, reachable from both directions:
    queued or running the button reads **Scanning…**; a blocked sender shows **Blocked sender** (disabled).
    After worker hours (about 5 AM–5 PM Central) a queued manual scan waits until morning; the status line
    says so. The worker sends this message's body text plus up to 5 PDF / PNG / JPEG attachments (type
-   sniffed; ≤ 10 MB each, 25 MB total) through `core.anthropic_client` (call site `quote_email_scan`).
+   sniffed; ≤ 10 MB each, 25 MB total; .xlsx / .docx / .csv go as text via `services/attachment_text.py`,
+   which triage's Jev excerpt also uses) through `core.anthropic_client` (call site `quote_email_scan`).
    JSON text output (no tools), `Decimal` + schema validation, content-hash cache, budget check, and a
    blocklist re-check before any model call. Every run writes one `QuoteEmailScan` row — **the scan never
    saves a quote**. `scan_prefill` and the tray blue-ring behaviour are unchanged (completed `deep` scans

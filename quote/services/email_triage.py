@@ -26,6 +26,7 @@ from django.utils import timezone
 from quote.models import QuoteEmail, QuoteEmailAttachment, QuoteEmailScan, QuoteEmailTriage
 from quote.services import app_settings, blocklist, email_scan
 from quote.services.email_scan import ScanNotAllowed, ScanWorkerUnavailable
+from quote.services.attachment_text import office_text
 from quote.services.mailbox import sniff_preview_type
 
 logger = logging.getLogger(__name__)
@@ -140,7 +141,10 @@ def _pdf_excerpt(data):
 
 
 def build_state(email):
-    """(state text for Jev, unreadable_pdf). Attachment bytes load one at a time; images are ignored."""
+    """
+    (state text for Jev, unreadable_pdf). Attachment bytes load one at a time; images are ignored.
+    Up to MAX_PDFS PDFs / spreadsheets / Word files / CSVs contribute a text excerpt.
+    """
     sender = (email.sender_email or '').strip().lower()
     domain = sender.rsplit('@', 1)[1] if '@' in sender else ''
     rows = list(email.attachments.order_by('pk').values('pk', 'original_name', 'file_size'))
@@ -148,6 +152,13 @@ def build_state(email):
     for row in rows:
         data = QuoteEmailAttachment.objects.filter(pk=row['pk']).values_list('content', flat=True).first()
         kind = sniff_preview_type(bytes(data)) if data is not None else None
+        if kind is None and data is not None and len(data) <= PDF_MAX_BYTES and pdfs < MAX_PDFS:
+            office_kind, text = office_text(bytes(data), row['original_name'])
+            if office_kind is not None:
+                pdfs += 1
+                names.append(f"{row['original_name']} ({office_kind})")
+                excerpts.append(f"[{row['original_name']}]\n{text[:PDF_MAX_CHARS]}")
+                continue
         names.append(f"{row['original_name']} ({kind or 'other'})")
         if kind != 'application/pdf' or pdfs >= MAX_PDFS:
             continue
@@ -165,9 +176,9 @@ def build_state(email):
         f'Body:\n{email_scan.body_text(email)[:BODY_MAX_CHARS]}'
     )[:STATE_MAX_CHARS]
     if excerpts:
-        room = STATE_MAX_CHARS - len(head) - len('\n\nPDF text:\n')
+        room = STATE_MAX_CHARS - len(head) - len('\n\nAttachment text:\n')
         if room > 0:
-            head += '\n\nPDF text:\n' + '\n\n'.join(excerpts)[:room]
+            head += '\n\nAttachment text:\n' + '\n\n'.join(excerpts)[:room]
     return head, unreadable
 
 

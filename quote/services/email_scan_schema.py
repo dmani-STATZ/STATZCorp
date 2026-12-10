@@ -55,6 +55,7 @@ SYSTEM_PROMPT = f"""You extract structured data from a supplier's reply to a US 
 
 Rules:
 - Attachments outrank the email body when they conflict. A boilerplate body (for example "we'd love for you to submit a bid!") can come with an attached PDF that is the actual quote.
+- A spreadsheet, Word or CSV attachment arrives as text: one row per line, cells separated by " | ", the header row first. Each data row is usually one line item; read each cell by its column header.
 - Return values exactly as printed. Do not compute, convert, round or infer. If a value is not present or not legible, return null. Never guess.
 - Classify document_type as one of: quote, no_bid, question, invitation_or_marketing, other.
 - A quote may have several line items: return one line_items entry per item.

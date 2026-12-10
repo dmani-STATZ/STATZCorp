@@ -1,5 +1,6 @@
 """
-Mailbox "Scan quote": Claude reads one supplier email (body text + PDF / PNG / JPEG attachments) and
+Mailbox "Scan quote": Claude reads one supplier email (body text + PDF / PNG / JPEG attachments,
+plus .xlsx / .docx / .csv attachments sent as text) and
 pulls out what a rep would type into the Log quote tray.
 
   scan_state(email)                  -> what the Scan button should offer, from the scan rows
@@ -29,6 +30,7 @@ from django.utils import timezone
 from products.nsn_utils import nsn_query_variants
 from quote.models import QuoteEmailAttachment, QuoteEmailScan, QuoteEmailTriage
 from quote.services import email_scan_schema as schema
+from quote.services.attachment_text import office_text
 from quote.services.mailbox import sniff_preview_type
 
 logger = logging.getLogger(__name__)
@@ -44,6 +46,7 @@ MAX_ATTACHMENTS = 5
 MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
 MAX_TOTAL_BYTES = 25 * 1024 * 1024
 SUPPORTED_TYPES = ('application/pdf', 'image/png', 'image/jpeg')
+TEXT_MEDIA_TYPE = 'text/plain'      # an office attachment (xlsx / docx / csv) sent as its text
 MAX_TOKENS = {QuoteEmailScan.LEVEL_NORMAL: 4096, QuoteEmailScan.LEVEL_DEEP: 8192}
 
 UNIT_PRICE_Q = Decimal('0.00001')
@@ -133,7 +136,10 @@ def body_text(email):
 
 
 def _gather(email):
-    """(body, [{name, media_type, data, sha}], [{name, reason}]). Bytes load one attachment at a time."""
+    """
+    (body, [{name, media_type, data, text, sha}], [{name, reason}]). Bytes load one attachment at a time.
+    Spreadsheets / Word files / CSVs go as their text (``media_type`` TEXT_MEDIA_TYPE, ``text`` set).
+    """
     body = body_text(email)
     rows = list(email.attachments.order_by('pk').values('pk', 'original_name', 'file_size'))
     included, skipped, total = [], [], 0
@@ -148,16 +154,24 @@ def _gather(email):
             continue
         data = bytes(data)
         media_type = sniff_preview_type(data)
+        text = None
         if media_type not in SUPPORTED_TYPES:
-            skipped.append({'name': name, 'reason': 'not a PDF, PNG or JPEG'})
-        elif len(data) > MAX_ATTACHMENT_BYTES:
+            if media_type is not None:  # GIF / WEBP: images Claude can't take here
+                skipped.append({'name': name, 'reason': 'not a PDF, PNG or JPEG'})
+                continue
+            kind, text = office_text(data, name)
+            if kind is None:
+                skipped.append({'name': name, 'reason': text})
+                continue
+            media_type = TEXT_MEDIA_TYPE
+        if len(data) > MAX_ATTACHMENT_BYTES:
             skipped.append({'name': name, 'reason': 'larger than 10 MB'})
         elif len(included) >= MAX_ATTACHMENTS:
             skipped.append({'name': name, 'reason': f'more than {MAX_ATTACHMENTS} attachments'})
         elif total + len(data) > MAX_TOTAL_BYTES:
             skipped.append({'name': name, 'reason': 'over the 25 MB total'})
         else:
-            included.append({'name': name, 'media_type': media_type, 'data': data,
+            included.append({'name': name, 'media_type': media_type, 'data': data, 'text': text,
                              'sha': hashlib.sha256(data).hexdigest()})
             total += len(data)
     return body, included, skipped
@@ -178,10 +192,15 @@ def _safe_name(name):
 def build_payload(model, body, attachments, focus_labels=None, max_tokens=4096):
     content = []
     for att in attachments:
-        encoded = base64.b64encode(att['data']).decode('ascii')
-        kind = 'document' if att['media_type'] == 'application/pdf' else 'image'
         content.append({'type': 'text', 'text': f'<attachment filename="{_safe_name(att["name"])}">'})
-        content.append({'type': kind, 'source': {'type': 'base64', 'media_type': att['media_type'], 'data': encoded}})
+        if att['media_type'] == TEXT_MEDIA_TYPE:
+            fenced_att = re.sub(r'</?\s*attachment\b[^>]*>', '', att['text'], flags=re.IGNORECASE)
+            content.append({'type': 'text', 'text': fenced_att})
+        else:
+            encoded = base64.b64encode(att['data']).decode('ascii')
+            kind = 'document' if att['media_type'] == 'application/pdf' else 'image'
+            content.append({'type': kind, 'source': {'type': 'base64', 'media_type': att['media_type'],
+                                                     'data': encoded}})
         content.append({'type': 'text', 'text': '</attachment>'})
     fenced = re.sub(r'</?\s*email_body\s*>', '', body, flags=re.IGNORECASE)
     text = f'<email_body>\n{fenced}\n</email_body>\n\n{schema.USER_INSTRUCTIONS}'

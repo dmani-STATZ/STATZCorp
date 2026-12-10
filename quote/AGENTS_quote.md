@@ -263,7 +263,8 @@ permission gating silently stops applying.
   `validate_extraction` (drops unknown keys, non-string leaves, oversize lists). Never use a raw model
   value that did not pass the schema. Money is `Decimal`; unit cost is quantized to 5 dp.
 - **Supplier content is untrusted.** Send only this message's body text and its sniffed PDF / PNG / JPEG
-  attachments, framed by `<email_body>` / `<attachment>` tags with `UNTRUSTED_SENTENCE` in the system
+  attachments (plus .xlsx / .docx / .csv as text, only through `attachment_text.office_text`: type from
+  the bytes, zip size checked before opening, cached cell values only, output capped), framed by `<email_body>` / `<attachment>` tags with `UNTRUSTED_SENTENCE` in the system
   prompt. Never send other messages, supplier records or SOL data to the model. Log only email id,
   level, status, tokens and duration — never the body or extracted values at INFO or above.
 - **Budget is read-only:** `APIBudget.objects.filter(pk=1)`; a missing row means no budget. Don't call

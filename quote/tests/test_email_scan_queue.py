@@ -84,7 +84,7 @@ class QueueTests(QueueBase):
             self.drain()
         scan.refresh_from_db()
         skipped = {s['name']: s['reason'] for s in json.loads(scan.result_json)['skipped_attachments']}
-        self.assertEqual(skipped, {'terms.docx': 'not a PDF, PNG or JPEG', 'quote.pdf': 'more than 0 attachments'})
+        self.assertEqual(skipped, {'terms.docx': 'not a PDF, image, spreadsheet, Word file or CSV', 'quote.pdf': 'more than 0 attachments'})
 
     def test_timeout_and_api_errors_fail_with_user_safe_text(self):
         import requests
