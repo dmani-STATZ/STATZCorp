@@ -283,13 +283,31 @@ class NormalizationTests(SimpleTestCase):
         self.assertEqual(str(email_scan.parse_date('11/6/2026')), '2026-11-06')
         self.assertEqual(str(email_scan.parse_date('Nov 6, 2026')), '2026-11-06')
         self.assertEqual(str(email_scan.parse_date('2026-11-06')), '2026-11-06')
+        self.assertEqual(str(email_scan.parse_date('December 10th, 2026')), '2026-12-10')
+        self.assertEqual(str(email_scan.parse_date('Dec 1st 2026')), '2026-12-01')
         self.assertIsNone(email_scan.parse_date('next Tuesday'))
+
+    def test_unit_price_from_line_total_only_when_no_unit_price(self):
+        thern = {'quantity': '5 pcs', 'unit_price': None, 'line_amount': '$19,617.50'}
+        self.assertEqual(email_scan.unit_price_of(thern), (Decimal('3923.50000'), True))
+        self.assertEqual(email_scan.normalize_item(thern)['cost'], '3923.50000')
+        flags = email_scan.scan_flags({'document_type': 'quote', 'line_items': [thern]})
+        self.assertIn('No unit price printed: unit cost 3923.5 is the line total 19617.5 ÷ qty 5. Check it.',
+                      [f['message'] for f in flags])
+        printed = dict(thern, unit_price='3,923.50')
+        self.assertEqual(email_scan.unit_price_of(printed), (Decimal('3923.50'), False))
+        for item in (dict(thern, unit_price='call'), dict(thern, quantity=None), dict(thern, quantity='0'),
+                     dict(thern, line_amount=None)):
+            self.assertEqual(email_scan.unit_price_of(item), (None, False), item)
 
     def test_lead_time_and_moq(self):
         self.assertEqual(email_scan.parse_lead_days('167 days'), 167)
         self.assertEqual(email_scan.parse_lead_days('6 weeks'), 42)
         self.assertEqual(email_scan.parse_lead_days('30 days ARO'), 30)
-        for text in ('stock', 'ASAP', '4-6 weeks', '3 months'):
+        self.assertEqual(email_scan.parse_lead_days('12-16 weeks (ARO)'), 112)   # ranges: longer end
+        self.assertEqual(email_scan.parse_lead_days('4 to 6 weeks'), 42)
+        self.assertEqual(email_scan.parse_lead_days('90\u2013120 days ARO'), 120)
+        for text in ('stock', 'ASAP', '3 months', '6 weeks or 30 days'):
             self.assertIsNone(email_scan.parse_lead_days(text), text)
         self.assertEqual(email_scan.parse_moq('1,000 EA'), (1000, False))
         self.assertEqual(email_scan.parse_moq('None'), (None, False))

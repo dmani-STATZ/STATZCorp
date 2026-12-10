@@ -60,6 +60,7 @@ Rules:
 - Classify document_type as one of: quote, no_bid, question, invitation_or_marketing, other.
 - A quote may have several line items: return one line_items entry per item.
 - unit_price is the supplier's price to STATZ per unit, as printed.
+- line_amount is the line's total price (for all units), as printed. If the quote prints only a total for the line and no per-unit price, put that total in line_amount and leave unit_price null. Never put a list price (before a discount) in unit_price.
 - Respond with one JSON object only: no preamble, no explanation, no markdown fences."""
 
 _HEADER_DOC = '\n'.join(f'  "{k}": string or null,' for k in HEADER_FIELDS)

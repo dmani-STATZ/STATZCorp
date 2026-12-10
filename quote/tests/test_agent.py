@@ -159,7 +159,7 @@ class MatchingTests(AgentBase):
         self.assertEqual((p.status, p.document_type), ('not_quote', 'no_bid'))
 
     def test_missing_price_needs_a_human_and_long_lead_is_flagged(self):
-        email = self.scanned(echelon(item={'unit_price': None, 'lead_time': '200 days'}))
+        email = self.scanned(echelon(item={'unit_price': None, 'line_amount': None, 'lead_time': '200 days'}))
         self.turn_on()
         agent.run_once()
         p = self.proposal(email)

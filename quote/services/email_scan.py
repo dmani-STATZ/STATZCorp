@@ -234,9 +234,11 @@ _NUM_RE = re.compile(r'\d[\d,]*(?:\.\d+)?|\.\d+')
 _DATE_FORMATS = ('%m/%d/%Y', '%m/%d/%y', '%Y-%m-%d', '%b %d, %Y', '%B %d, %Y', '%b %d %Y', '%B %d %Y',
                  '%d-%b-%Y', '%d %b %Y', '%d %B %Y')
 _LEAD_RE = re.compile(
-    r'(\d{1,4})\s*(calendar\s+days?|days?|d|weeks?|wks?)?\.?\s*(aro|a\.r\.o\.?|after receipt of order)?\.?',
+    r'(?:\d{1,4}\s*(?:-|\u2013|\u2014|to)\s*)?(\d{1,4})\s*(calendar\s+days?|days?|d|weeks?|wks?)?\.?\s*'
+    r'(aro|a\.r\.o\.?|after receipt of order)?\.?',
     re.IGNORECASE,
 )
+_ORDINAL_RE = re.compile(r'(\d)(st|nd|rd|th)\b', re.IGNORECASE)
 _NO_MOQ = {'none', 'n/a', 'na', 'no', 'no moq', 'no minimum', '-', '0'}
 
 
@@ -252,7 +254,7 @@ def parse_decimal(text):
 
 
 def parse_date(text):
-    cleaned = re.sub(r'\s+', ' ', (text or '').replace('.', '').strip())
+    cleaned = _ORDINAL_RE.sub(r'\1', re.sub(r'\s+', ' ', (text or '').replace('.', '').strip()))
     for fmt in _DATE_FORMATS:
         try:
             return datetime.strptime(cleaned, fmt).date()
@@ -262,8 +264,11 @@ def parse_date(text):
 
 
 def parse_lead_days(text):
-    """'167 days' -> 167, '6 weeks' -> 42. 'stock', ranges, months, business days -> None."""
-    match = _LEAD_RE.fullmatch((text or '').strip())
+    """
+    '167 days' -> 167, '6 weeks' -> 42. A range takes the longer end: '12-16 weeks (ARO)' -> 112.
+    'stock', months, business days -> None.
+    """
+    match = _LEAD_RE.fullmatch(re.sub(r'[()]', ' ', text or '').strip())
     if not match:
         return None
     count = int(match.group(1))
@@ -321,9 +326,25 @@ def _terms(extraction):
     return terms
 
 
+def unit_price_of(item):
+    """
+    (unit price or None, derived). The printed unit price when there is one; otherwise, when only a
+    line total and a quantity are printed, total / qty (derived=True, and scan_flags says so).
+    Never derived from list price / discount.
+    """
+    price = parse_decimal(item.get('unit_price'))
+    if price is not None or (item.get('unit_price') or '').strip():
+        return price, False
+    quantity = parse_decimal(item.get('quantity'))
+    amount = parse_decimal(item.get('line_amount'))
+    if quantity is None or amount is None or quantity <= 0 or amount <= 0:
+        return None, False
+    return (amount / quantity).quantize(UNIT_PRICE_Q), True
+
+
 def normalize_item(item):
     """One extracted line item -> the values the tray takes (strings / ints, never float)."""
-    price = parse_decimal(item.get('unit_price'))
+    price, _ = unit_price_of(item)
     quantity = parse_decimal(item.get('quantity'))
     moq, _ = parse_moq(item.get('moq'))
     part = (item.get('part_number_offered') or '').strip()
@@ -401,6 +422,10 @@ def scan_flags(extraction, supplier_cage='', today=None):
         amount = parse_decimal(item.get('line_amount'))
         if item.get('unit_price') and price is None:
             flags.append(_flag('cost', f'Unit price "{item["unit_price"]}" could not be read as one number.', index))
+        derived, is_derived = unit_price_of(item)
+        if is_derived:
+            flags.append(_flag('cost', f'No unit price printed: unit cost {_plain(derived)} is the line total '
+                                       f'{_plain(amount)} ÷ qty {_plain(quantity)}. Check it.', index))
         if None not in (price, quantity, amount) and abs(quantity * price - amount) > MATH_TOLERANCE:
             flags.append(_flag('cost', f'Qty {_plain(quantity)} × unit price {_plain(price)} = '
                                        f'{_plain(quantity * price)}, but the line amount says {_plain(amount)}.', index))
