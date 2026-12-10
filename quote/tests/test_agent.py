@@ -18,6 +18,7 @@ from quote.models import (
     QuoteAgentRun,
     QuoteEmailScan,
     QuoteEmailSolLink,
+    QuotePackhouseRFQ,
     QuoteRFQ,
     QuoteSettingChange,
     QuoteSolicitation,
@@ -266,6 +267,55 @@ class RunTests(AgentBase):
             self.assertNotIn(name, code, name)
 
 
+class PackhouseTests(AgentBase):
+    """A packhouse pricing the packaging: its own result, never a supplier unit cost."""
+
+    def quality_support(self, **email_kwargs):
+        item = {'nsn': None, 'part_number_offered': None, 'mfr_cage': None, 'quantity': '164 pcs',
+                'unit_price': '$693.72', 'line_amount': None, 'lead_time': '2-3 weeks'}
+        skids = dict(item, quantity='1-2', uom='HT skids', unit_price='40.00', lead_time=None)
+        return self.scanned(echelon(item=item, line_items=None) | {'line_items': [
+            dict(echelon()['line_items'][0], **item), dict(echelon()['line_items'][0], **skids)]}, **email_kwargs)
+
+    def test_pack_ship_reply_is_a_packhouse_entry(self):
+        email = self.quality_support(subject=f'Re: Request for Pack/Ship Quote (NSN 5935012345678, Solicitation {SOL} )')
+        self.turn_on()
+        agent.run_once()
+        p = self.proposal(email)
+        self.assertEqual((p.status, p.sol_numbers, p.get_status_display()), ('packhouse', SOL, 'Packhouse reply'))
+        self.assertEqual(json.loads(p.reasons_json), [])
+        payload = self.payload(email)
+        self.assertNotIn('lines', payload)
+        (pack,) = payload['packaging']
+        self.assertEqual((pack['total'], pack['per_unit'], pack['lead_days']), ('693.72', '0.18603', 21))
+        self.assertEqual([x['total'] for x in payload['pack_prices']], ['693.72', '40.00'])
+
+    def test_answered_packhouse_request_counts_without_the_subject(self):
+        email = self.quality_support(subject=f'RE: {SOL}')
+        QuotePackhouseRFQ.objects.create(solicitation=self.sol, packhouse=self.supplier, quantity=3729,
+                                         sent_at=timezone.now() - timedelta(days=1))
+        self.turn_on()
+        agent.run_once()
+        self.assertEqual(self.proposal(email).status, 'packhouse')
+
+    def test_a_packhouse_flag_alone_is_not_enough(self):
+        self.supplier.is_packhouse = True
+        self.supplier.save(update_fields=['is_packhouse'])
+        email = self.scanned()
+        self.turn_on()
+        agent.run_once()
+        self.assertEqual(self.proposal(email).status, 'ready')
+
+    def test_packhouse_replies_stay_out_of_the_quote_numbers(self):
+        self.turn_on()
+        self.scanned()
+        self.quality_support(subject='Re: Request for Pack/Ship Quote')
+        agent.run_once()
+        r = agent.report(7)
+        self.assertEqual((r['analyzed'], r['quotes'], r['ready'], r['packhouse'], r['not_quote']), (2, 1, 1, 1, 0))
+        self.assertEqual((r['per_day'][0]['quotes'], r['per_day'][0]['packhouse']), (1, 1))
+
+
 class ReportTests(AgentBase):
     def test_numbers_accuracy_and_time_to_draft(self):
         self.turn_on()
@@ -323,6 +373,19 @@ class ViewTests(AgentBase):
         self.assertContains(drawer, '9.20000')
         self.assertContains(drawer, '&lt;script&gt;')
         self.assertNotContains(drawer, '<script>alert(1)</script>')
+
+    def test_packhouse_drawer_and_list(self):
+        email = PackhouseTests.quality_support(self, subject='Re: Request for Pack/Ship Quote <b>x</b>')
+        agent.run_once()
+        self.client.force_login(self.user)
+        page = self.client.get(reverse('quote:agent') + '?days=30')
+        self.assertContains(page, 'data-filter="packhouse"')
+        self.assertContains(page, 'Packaging price')
+        drawer = self.client.get(reverse('quote:agent_proposal', args=[self.proposal(email).pk]))
+        self.assertContains(drawer, 'Pack price (lot)')
+        self.assertContains(drawer, '$693.72')
+        self.assertContains(drawer, 'Every price in the reply')
+        self.assertNotContains(drawer, 'Unit cost')
 
     def test_toggle_is_audited_and_stamps_the_start(self):
         self.client.force_login(self.user)

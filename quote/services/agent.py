@@ -20,6 +20,7 @@ Hard rules (AGENTS_quote.md "Quote Agent"):
 """
 import json
 import logging
+import re
 import statistics
 import time
 from datetime import datetime, timedelta
@@ -31,7 +32,14 @@ from django.utils import timezone
 
 from dibbs.models import ApprovedSource, Solicitation, SolicitationLine
 from products.nsn_utils import normalize_nsn, nsn_query_variants
-from quote.models import QuoteAgentProposal, QuoteAgentRun, QuoteEmail, QuoteEmailScan, QuoteEmailSolLink
+from quote.models import (
+    QuoteAgentProposal,
+    QuoteAgentRun,
+    QuoteEmail,
+    QuoteEmailScan,
+    QuoteEmailSolLink,
+    QuotePackhouseRFQ,
+)
 from quote.services import app_settings
 from quote.services.bids import approved_source_pairs
 from quote.services.email_scan import (
@@ -42,6 +50,7 @@ from quote.services.email_scan import (
     notes_line,
     nsn_matches,
     parse_decimal,
+    parse_lead_days,
 )
 from quote.services.mailbox import find_sol_numbers, html_to_text
 from quote.services.queue import latest_unit_costs
@@ -59,6 +68,8 @@ LIST_LIMIT = 300
 CENT = Decimal('0.01')
 
 ERR_MAX_CHARS = 2000
+NON_QUOTE_STATUSES = ('not_quote', 'packhouse')   # left out of the quote numbers
+PACKHOUSE_SUBJECT_RE = re.compile(r'pack\s*/\s*ship\s+quote|packaging\s+rfq|packaging\s+quote', re.IGNORECASE)
 DOC_TYPE_LABELS = {'quote': 'Quote', 'no_bid': 'No-bid', 'question': 'A question',
                    'invitation_or_marketing': 'Marketing', 'other': 'Something else'}
 
@@ -305,6 +316,54 @@ def _line_entry(index, item, line, matched_by, received_on, last_prices):
     }
 
 
+# ── Packhouse replies ────────────────────────────────────────────────────────
+
+def _is_packhouse_reply(email, supplier, sol_numbers):
+    """
+    True when the email answers a packaging request we sent: its subject is our Pack/Ship or Packaging
+    RFQ subject, or a ``QuotePackhouseRFQ`` was answered by it / sent to this sender for one of these SOLs.
+    The supplier's packhouse flag alone is not enough: some packhouses also quote parts.
+    """
+    if PACKHOUSE_SUBJECT_RE.search(email.subject or ''):
+        return True
+    match = Q(response_email=email)
+    if supplier is not None and sol_numbers:
+        match |= Q(packhouse=supplier, solicitation__solicitation_number__in=sol_numbers[:IN_CHUNK],
+                   sent_at__lte=email.received_at)
+    return QuotePackhouseRFQ.objects.filter(match).exists()
+
+
+def _packhouse_entries(raw_items, sol_lines):
+    """
+    (prices as printed, one entry per SOL). A pack price is a total for the lot (our request asks for
+    the total), so it is read as printed: the line amount, else the "unit" price. Per unit = that total
+    / the SOL quantity, shown as a figure to check. It is never a supplier unit cost.
+    """
+    prices = []
+    for item in raw_items:
+        total = parse_decimal(item.get('line_amount'))
+        if total is None:
+            total = parse_decimal(item.get('unit_price'))
+        if total is None:
+            continue
+        prices.append({'total': str(total), 'quantity': item.get('quantity') or '',
+                       'uom': item.get('uom') or '', 'lead_days': parse_lead_days(item.get('lead_time'))})
+    main = _dec(prices[0]['total']) if prices else None
+    lead = next((p['lead_days'] for p in prices if p['lead_days'] is not None), None)
+    by_sol = {}
+    for line in sol_lines:
+        by_sol.setdefault(line['sol'], line)
+    out = []
+    for line in by_sol.values():
+        qty = line['quantity']
+        per_unit = (main / qty).quantize(Decimal('0.00001')) if main is not None and qty else None
+        out.append({'sol': line['sol'], 'nsn': line['nsn'], 'nomenclature': line['nomenclature'],
+                    'sol_qty': qty, 'uoi': line['uoi'], 'return_by': _iso(line['return_by']),
+                    'total': str(main) if main is not None else '',
+                    'per_unit': str(per_unit) if per_unit is not None else '', 'lead_days': lead})
+    return prices, out
+
+
 # ── Building one proposal ────────────────────────────────────────────────────
 
 def build_proposal(email, scan):
@@ -328,14 +387,30 @@ def build_proposal(email, scan):
                     payload={'flags': flags, 'header': _header(extraction, result)})
 
     supplier, supplier_via = _resolve_supplier(email, extraction)
+    email_sols = _email_sol_numbers(email, extraction)
+    item_sols = [it.get('sol') for it in items if it.get('sol')]
+    if _is_packhouse_reply(email, supplier, email_sols + item_sols):
+        sol_lines = _lines_for_sols(email_sols + item_sols)
+        prices, packaging = _packhouse_entries(extraction.get('line_items') or [], sol_lines)
+        sols = sorted({p['sol'] for p in packaging})
+        return dict(
+            base, status=QuoteAgentProposal.STATUS_PACKHOUSE, supplier=supplier,
+            match_method=QuoteAgentProposal.MATCH_SOL if sols else QuoteAgentProposal.MATCH_NONE,
+            matched_count=len(packaging), sol_numbers=', '.join(sols)[:500], reasons=[],
+            payload={
+                'supplier': {'id': supplier.pk, 'name': supplier.name, 'cage': supplier.cage_code or '',
+                             'via': supplier_via} if supplier else None,
+                'header': _header(extraction, result),
+                'packaging': packaging, 'pack_prices': prices, 'email_sols': email_sols, 'flags': flags,
+            },
+        )
+
     reasons = []
     if supplier is None:
         cage = normalize_cage(extraction.get('quoter_cage'))
         reasons.append("The sender isn't in the supplier directory"
                        + (f' (the quote names CAGE {cage}).' if cage else '.'))
 
-    email_sols = _email_sol_numbers(email, extraction)
-    item_sols = [it.get('sol') for it in items if it.get('sol')]
     sol_lines = _lines_for_sols(email_sols + item_sols)
     known_sols = {ln['sol'] for ln in sol_lines}
 
@@ -546,7 +621,8 @@ def report(days, today=None):
     start = _range_start(days, today)
     rows = list(QuoteAgentProposal.objects.filter(email_received_at__gte=start).values(
         'status', 'match_method', 'rating', 'email_received_at', 'created_at'))
-    quotes = [r for r in rows if r['status'] != QuoteAgentProposal.STATUS_NOT_QUOTE]
+    quotes = [r for r in rows if r['status'] not in NON_QUOTE_STATUSES]
+    packhouse = sum(r['status'] == QuoteAgentProposal.STATUS_PACKHOUSE for r in rows)
     rated = [r for r in quotes if r['rating']]
     correct = sum(r['rating'] == QuoteAgentProposal.RATING_CORRECT for r in rated)
     partly = sum(r['rating'] == QuoteAgentProposal.RATING_PARTLY for r in rated)
@@ -564,7 +640,7 @@ def report(days, today=None):
     for offset in range(days):
         day = today - timedelta(days=offset)
         per_day[day] = {'day': day, 'received': 0, 'quotes': 0, 'ready': 0, 'no_sol': 0, 'needs_human': 0,
-                        'not_quote': 0}
+                        'not_quote': 0, 'packhouse': 0}
     received = (QuoteEmail.objects.filter(received_at__gte=start).values_list('received_at', flat=True))
     for when in received:
         bucket = per_day.get(_local_date(when))
@@ -574,8 +650,8 @@ def report(days, today=None):
         bucket = per_day.get(_local_date(r['email_received_at']))
         if bucket is None:
             continue
-        if r['status'] == QuoteAgentProposal.STATUS_NOT_QUOTE:
-            bucket['not_quote'] += 1
+        if r['status'] in NON_QUOTE_STATUSES:
+            bucket[r['status']] += 1
             continue
         bucket['quotes'] += 1
         bucket['ready'] += r['status'] == QuoteAgentProposal.STATUS_READY
@@ -591,7 +667,8 @@ def report(days, today=None):
         'emails_received': len(received),
         'analyzed': len(rows),
         'quotes': len(quotes),
-        'not_quote': len(rows) - len(quotes),
+        'not_quote': len(rows) - len(quotes) - packhouse,
+        'packhouse': packhouse,
         'ready': count(status=QuoteAgentProposal.STATUS_READY),
         'needs_human': count(status=QuoteAgentProposal.STATUS_NEEDS_HUMAN),
         'sol_in_email': count(match_method=QuoteAgentProposal.MATCH_SOL),

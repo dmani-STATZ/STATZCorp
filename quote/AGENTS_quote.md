@@ -295,6 +295,10 @@ permission gating silently stops applying.
   the human) is a later phase. Don't surface proposals on rep pages until then.
 - The switch is the `agent_enabled` setting, read from the DB at the top of each run **and before each email**.
   Keep both checks.
+- **Packhouse replies are status `packhouse`, never a supplier quote.** `_is_packhouse_reply` decides from the
+  request (our Pack/Ship / Packaging RFQ subject, or a `QuotePackhouseRFQ` answered by / sent to the sender for
+  those SOLs), never from `Supplier.is_packhouse` alone. The printed price is a lot total (pack price), never a
+  unit cost. `NON_QUOTE_STATUSES` keeps them out of every quote number.
 - Matching never counts a rep's manual email link as "SOL in email". Only text in the email, the scan, or an
   automatic link does. That keeps the demo number honest.
 - **mssql-django keeps Meta ordering on GROUP BY queries** (Django's own compiler drops it, so SQLite tests pass).

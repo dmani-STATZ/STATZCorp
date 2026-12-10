@@ -51,10 +51,12 @@ class QuoteAgentProposal(models.Model):
     STATUS_READY = 'ready'
     STATUS_NEEDS_HUMAN = 'needs_human'
     STATUS_NOT_QUOTE = 'not_quote'
+    STATUS_PACKHOUSE = 'packhouse'   # a packaging price: its own bid entry, not a supplier quote
     STATUS_CHOICES = [
         (STATUS_READY, 'Ready'),
         (STATUS_NEEDS_HUMAN, 'Needs a human'),
         (STATUS_NOT_QUOTE, 'Not a quote'),
+        (STATUS_PACKHOUSE, 'Packhouse reply'),
     ]
 
     MATCH_SOL = 'sol_in_email'

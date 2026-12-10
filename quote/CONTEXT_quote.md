@@ -467,7 +467,9 @@ tool, so the agent can't compare itself to what they did. It shows what it *woul
    scanning first), received in the last 30 days, whose newest completed scan has no proposal yet (max 50 per
    run, 60 s budget). **The agent makes no Claude or TypeSafe call.** The scan already read the email; the
    agent does matching and checks in code.
-3. **Output** = one `QuoteAgentProposal` per email (`services/agent.build_proposal` / `save_proposal`):
+3. **Output** = one `QuoteAgentProposal` per email (`services/agent.build_proposal` / `save_proposal`). A reply to our
+   packaging request is status **Packhouse reply** (`packhouse`, migration `0022`): the lot pack price + per unit
+   (÷ SOL qty), its own bid entry, out of the quote numbers. Otherwise:
    * Supplier: the email's resolved sender, else `Supplier.cage_code` = the quote's `quoter_cage`.
    * Each extracted line item → one SOL line. Order: a SOL named in the email (subject, body, the quote's
      reference, the item, or an *automatic* `QuoteEmailSolLink`; a rep's manual link does not count) →

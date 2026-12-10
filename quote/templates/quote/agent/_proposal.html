@@ -6,8 +6,9 @@
   <div class="d-flex flex-wrap gap-2 align-items-center mb-1">
     {% if proposal.status == 'ready' %}<span class="badge text-bg-success">{{ proposal.get_status_display }}</span>
     {% elif proposal.status == 'needs_human' %}<span class="badge text-bg-warning">{{ proposal.get_status_display }}</span>
+    {% elif proposal.status == 'packhouse' %}<span class="badge text-bg-info">{{ proposal.get_status_display }}</span>
     {% else %}<span class="badge bg-body-secondary text-body border">{{ proposal.get_status_display }}</span>{% endif %}
-    {% if proposal.status != 'not_quote' %}<span class="small text-body-secondary">{{ proposal.get_match_method_display }}</span>{% endif %}
+    {% if proposal.status != 'not_quote' and proposal.status != 'packhouse' %}<span class="small text-body-secondary">{{ proposal.get_match_method_display }}</span>{% endif %}
   </div>
   {% if email %}
   <div class="small">
@@ -55,6 +56,37 @@
   </tbody>
 </table>
 {% endif %}{% endwith %}
+
+{% if proposal.status == 'packhouse' %}
+  <div class="alert alert-info py-2 small">
+    A <strong>packhouse</strong> pricing the packaging, not a supplier quoting the part. This goes into the
+    bid as its own packaging entry, so it's left out of the quote numbers.
+  </div>
+  {% for pk in payload.packaging %}
+  <div class="card card-padded mb-2">
+    <div>
+      <span class="font-monospace fw-semibold">{{ pk.sol }}</span>
+      <div class="small"><span class="font-monospace">{{ pk.nsn }}</span> {{ pk.nomenclature }}</div>
+    </div>
+    <table class="table table-sm small mb-1 mt-2">
+      <tbody>
+        <tr><th class="fw-normal text-body-secondary">Pack price (lot)</th><td>{% if pk.total %}${{ pk.total }}{% else %}<span class="text-danger">not found</span>{% endif %}</td>
+            <th class="fw-normal text-body-secondary">SOL qty</th><td>{{ pk.sol_qty|default:"—" }} {{ pk.uoi }}</td></tr>
+        <tr><th class="fw-normal text-body-secondary">Per unit</th><td>{% if pk.per_unit %}${{ pk.per_unit }} <span class="text-body-secondary">(lot ÷ SOL qty, check it)</span>{% else %}—{% endif %}</td>
+            <th class="fw-normal text-body-secondary">Days</th><td>{% if pk.lead_days is not None %}{{ pk.lead_days }}{% else %}—{% endif %}</td></tr>
+      </tbody>
+    </table>
+  </div>
+  {% empty %}
+  <div class="small mb-2 text-body-secondary">No SOL found in the email to tie the packaging price to.</div>
+  {% endfor %}
+  {% if payload.pack_prices|length > 1 %}
+  <div class="small mb-2">
+    <div class="fw-semibold">Every price in the reply</div>
+    <ul class="mb-0 ps-3">{% for p in payload.pack_prices %}<li>${{ p.total }}{% if p.quantity %} &middot; {{ p.quantity }}{% endif %}{% if p.uom %} {{ p.uom }}{% endif %}</li>{% endfor %}</ul>
+  </div>
+  {% endif %}
+{% endif %}
 
 {% for ln in payload.lines %}
 <div class="card card-padded mb-2">
