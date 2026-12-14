@@ -100,9 +100,11 @@ def get_finance_lines(request, clin_id):
         Clin.objects.filter(contract__company=company),
         id=clin_id,
     )
-    lines = ContractFinanceLine.objects.filter(
-        clin=clin, partial__isnull=True
-    ).order_by('created_on')
+    lines = list(
+        ContractFinanceLine.objects.filter(
+            clin=clin, partial__isnull=True
+        ).order_by('created_on')
+    )
 
     lines_data = []
     for line in lines:
@@ -116,22 +118,21 @@ def get_finance_lines(request, clin_id):
             'payment_status': line.payment_status,
         })
 
-    total_billed = sum(l['amount_billed'] for l in lines_data)
+    # total_billed / total_paid cover the CLIN-level lines listed above.
+    # gross and adj_gross come from the model, the same values the page
+    # renders server-side: adj_gross subtracts partial-level lines too and
+    # uses Customer Pay / supplier Paid when they are set.
+    total_billed = sum((line.amount_billed for line in lines), Decimal('0.00'))
     total_paid = sum(l['amount_paid'] for l in lines_data)
-
-    item_val = float(clin.item_value or 0)
-    quote_val = float(clin.quote_value or 0)
-    gross = item_val - quote_val
-    adj_gross = gross - total_billed
 
     return JsonResponse({
         'success': True,
         'finance_lines': lines_data,
         'totals': {
-            'total_billed': total_billed,
+            'total_billed': float(total_billed),
             'total_paid': total_paid,
-            'gross': gross,
-            'adj_gross': adj_gross,
+            'gross': float(clin.gross_before_finance),
+            'adj_gross': float(clin.adjusted_gross),
         }
     })
 

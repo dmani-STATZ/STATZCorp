@@ -684,7 +684,7 @@
                                 <div class="px-2 py-2 border-top small text-body-secondary">
                                     Finance costs: <span class="fl-footer-costs">${{ clin.finance_billed_sum|floatformat:2 }}</span>
                                     <span class="text-body-secondary">·</span>
-                                    Gross: <span class="fl-footer-gross">${{ clin.item_value|floatformat:2 }}</span>
+                                    Gross: <span class="fl-footer-gross">${{ clin.gross_before_finance|floatformat:2 }}</span>
                                     <span class="text-body-secondary">·</span>
                                     Adj gross: <span class="fl-footer-adj">${{ clin.adjusted_gross|floatformat:2 }}</span>
                                 </div>
@@ -1264,7 +1264,7 @@ function refreshFinanceLinesForClin(clinId) {
             const adjGrossCell = document.querySelector(`[data-adj-gross-clin="${clinId}"]`);
             if (adjGrossCell) {
                 const adj = data.totals.adj_gross;
-                adjGrossCell.textContent = `$${adj.toFixed(2)}`;
+                adjGrossCell.textContent = `$${adj.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
                 adjGrossCell.className = adj > 0
                     ? 'text-end fw-semibold text-success'
                     : adj < 0 ? 'text-end fw-semibold text-danger'

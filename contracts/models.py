@@ -897,6 +897,27 @@ class Clin(AuditModel):
         return self.shipments.aggregate(Sum('ship_qty'))['ship_qty__sum'] or 0
 
     @property
+    def gross_before_finance(self):
+        """
+        Income minus cost for this CLIN, before finance lines.
+
+        Income is wawf_payment when non-zero, else item_value. Cost is
+        paid_amount when non-zero, else quote_value. adjusted_gross is this
+        value minus every finance line's amount_billed. Do not recompute
+        either formula anywhere else.
+        """
+        def coalesce_decimal(*values):
+            for v in values:
+                d = Decimal(str(v)) if v is not None else Decimal('0')
+                if d != Decimal('0'):
+                    return d
+            return Decimal('0')
+
+        income = coalesce_decimal(self.wawf_payment, self.item_value)
+        cost = coalesce_decimal(self.paid_amount, self.quote_value)
+        return income - cost
+
+    @property
     def adjusted_gross(self):
         """
         Realized gross profit for this CLIN.
@@ -917,16 +938,7 @@ class Clin(AuditModel):
         - Post-payment:    adj_gross ~= wawf_payment - paid_amount - finance_costs  (actual realized)
         - With interest:   adj_gross ~= (item_value + interest) - paid_amount - finance_costs
         """
-        def coalesce_decimal(*values):
-            for v in values:
-                d = Decimal(str(v)) if v is not None else Decimal('0')
-                if d != Decimal('0'):
-                    return d
-            return Decimal('0')
-
-        income = coalesce_decimal(self.wawf_payment, self.item_value)
-        cost = coalesce_decimal(self.paid_amount, self.quote_value)
-        gross = income - cost
+        gross = self.gross_before_finance
 
         prefetched = getattr(self, "_prefetched_objects_cache", None)
         if prefetched is not None and "finance_lines" in prefetched:
