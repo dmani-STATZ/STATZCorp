@@ -3,6 +3,9 @@ from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse
 from django.views.decorators.http import require_GET
 from django.contrib.contenttypes.models import ContentType
+from django.http import Http404
+
+from contracts.services.company_scope import instance_in_company, is_company_scoped, scoped
 
 from .models import Transaction
 from .forms import TransactionForm, EditFieldForm
@@ -42,6 +45,19 @@ EDITABLE_FIELDS = frozenset(
     ))
 )
 
+def _require_object_in_company(request, model_class, object_id):
+    """
+    404 unless ``object_id`` is visible under the active company. Global models
+    (Supplier, ...) always pass. A deleted company-owned row also 404s, since
+    its owner can no longer be checked.
+    """
+    if model_class is None or not is_company_scoped(model_class):
+        return
+    company = getattr(request, "active_company", None)
+    if not scoped(model_class._default_manager.all(), company).filter(pk=object_id).exists():
+        raise Http404("Record not found")
+
+
 CLIN_SHIPMENT_MONEY_FIELDS = frozenset({"paid_amount", "wawf_payment"})
 # CLIN payment dates are rollups (MAX of the shipments) once a CLIN has shipments.
 CLIN_SHIPMENT_DATE_FIELDS = frozenset({"paid_date", "wawf_recieved"})
@@ -52,6 +68,7 @@ CLIN_SHIPMENT_DATE_FIELDS = frozenset({"paid_date", "wawf_recieved"})
 def transaction_list(request, content_type_id, object_id):
     """List all transactions for a given object (e.g. a contract). For modal or inline."""
     ct = get_object_or_404(ContentType, pk=content_type_id)
+    _require_object_in_company(request, ct.model_class(), object_id)
     transactions = (
         Transaction.objects.filter(content_type=ct, object_id=object_id)
         .select_related("user")
@@ -69,6 +86,9 @@ def transaction_list(request, content_type_id, object_id):
 def transaction_detail(request, pk):
     """Detail of one transaction for the modal body (form with typed old/new value)."""
     transaction = get_object_or_404(Transaction.objects.select_related("user"), pk=pk)
+    _require_object_in_company(
+        request, transaction.content_type.model_class(), transaction.object_id
+    )
     form = TransactionForm(
         content_type_id=transaction.content_type_id,
         field_name=transaction.field_name,
@@ -169,6 +189,8 @@ def transaction_edit_field(request, content_type_id, object_id, field_name):
     try:
         instance = model_class.objects.get(pk=object_id)
     except model_class.DoesNotExist:
+        return JsonResponse({"success": False, "error": "Record not found"}, status=404)
+    if not instance_in_company(instance, getattr(request, "active_company", None)):
         return JsonResponse({"success": False, "error": "Record not found"}, status=404)
 
     try:

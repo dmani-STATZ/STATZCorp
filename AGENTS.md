@@ -91,3 +91,13 @@
 
 ## POD vs Customer Pay report (when touching `contracts/services/pod_vs_customer_pay.py`)
 - Read-only, cent-rounded classification in Python, fixed query count; full rules in `contracts/AGENTS_contracts.md` §18.
+
+## Company scoping (when touching any by-id view on a company-owned model)
+- Look up by id through `contracts/services/company_scope.py`: `get_scoped_or_404(request, Model, pk=...)` or
+ `scoped(qs, request.active_company)`. `COMPANY_PATHS` is the only map from a model to its company. Never write a
+ bare `get_object_or_404(Contract|Clin|ClinShipment|Note|Reminder|..., pk=...)`.
+- Another company's record is a 404, not a 403. Re-raise `SCOPE_EXCEPTIONS` before any catch-all `except Exception`.
+- Never add `csrf_exempt` to a session-authenticated view.
+- New int-id routes in `contracts` / `transactions` must be classified in `ROUTE_REVIEW` in
+ `contracts/tests/test_company_isolation.py`; company-owned ones also get an `ISOLATION_CASES` entry.
+- IDIQs stay global until pre-2026-06 rows have real companies (`contracts/AGENTS_contracts.md` rule 18).

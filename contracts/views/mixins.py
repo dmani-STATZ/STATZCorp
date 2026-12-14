@@ -1,10 +1,14 @@
 from django.core.exceptions import PermissionDenied
 
+from contracts.services.company_scope import is_company_scoped, scoped
+
 
 class ActiveCompanyQuerysetMixin:
     """
-    Filters queryset by request.active_company for models that have a
-    'company' ForeignKey. Ensures object access is company-scoped.
+    Filters queryset by request.active_company. Models listed in
+    contracts.services.company_scope.COMPANY_PATHS are scoped through that
+    map (so CBVs and function views share one rule); any other model with a
+    'company' ForeignKey is filtered on it directly.
     """
 
     def get_active_company(self):
@@ -15,9 +19,9 @@ class ActiveCompanyQuerysetMixin:
 
     def get_queryset(self):
         qs = super().get_queryset()
-        model = getattr(self, 'model', None)
-        if model and any(f.name == 'company' for f in model._meta.fields):
-            company = self.get_active_company()
-            qs = qs.filter(company=company)
+        model = getattr(self, 'model', None) or qs.model
+        if is_company_scoped(model):
+            return scoped(qs, self.get_active_company())
+        if any(f.name == 'company' for f in model._meta.fields):
+            qs = qs.filter(company=self.get_active_company())
         return qs
-

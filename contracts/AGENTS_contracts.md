@@ -315,7 +315,7 @@ This pattern (popup_base + popup view + popup_add + popup_edit) is the approved 
 - Bootstrap ScrollSpy is initialised in JS (`new bootstrap.ScrollSpy(document.body, { target: '#clin-page-nav', smoothScroll: true })`), not via `data-bs-spy` attributes. A `MutationObserver` on `#clin-transaction-history` calls `scrollSpy.refresh()` after the AJAX history fetch so newly inserted content is tracked.
 
 ### SharePoint path resolution
-- `IdiqContract.get_sharepoint_documents_url()` follows the same SharePoint URL construction pattern as `Contract.get_sharepoint_documents_url()`, but uses `self.closed` (boolean) instead of `status.description`, and always resolves company via `Company.get_default_company()` because `IdiqContract` has no company FK.
+- `IdiqContract.get_sharepoint_documents_url()` follows the same SharePoint URL construction pattern as `Contract.get_sharepoint_documents_url()`, but uses `self.closed` (boolean) instead of `status.description`, and always resolves company via `Company.get_default_company()`. `IdiqContract` has a `company` FK (migration 0081, 2026-06), but every IDIQ that predates it was stamped company 1 by `default=1`, so the value is not trustworthy for old rows.
 - `Contract.get_sharepoint_relative_path()` — single source of truth for contract SharePoint folder paths (regular, closed/cancelled, IDIQ delivery orders, company prefix). Do not duplicate path construction in views or `sharepoint_paths.py` for `Contract` rows.
 - `contracts/services/sharepoint_paths.py` — strict validation (`is_modern_sharepoint_path`), structured resolution (`resolve_contract_folder_path` / `resolve_idiq_folder_path` return `{path, source, legacy_detected}`). Resolution order: confirmed **`sharepoint_drive_item_id`** (`source='drive_item'`, Graph via `drive_item_lookup`), then modern `files_url`, then pattern. **Only sanctioned edits** to this file are the ID-first branches at the top of those two resolvers — do not add scanner or other logic here. IDIQ-only rows use `build_idiq_pattern_path` / `resolve_idiq_folder_path` (no `Company` FK). **`build_explorer_uri()`** and **`parse_local_explorer_path()`** remain pure (no Graph I/O).
 - **`contracts/services/drive_item_lookup.py`** — read-only Graph lookups; must stay fail-fast (5s, no retries except one token refresh on 401) with fallback to existing path logic. Never write `files_url` from a resolver or GET view.
@@ -414,7 +414,9 @@ Fields on `Contract` and `Clin` that appear to be tracked include: `contract_num
 - Reminder completion toggle requires ownership check. Same pattern.
 - Exports (contract log, folder tracking) are accessible to any logged-in user in the active company — treat them as sensitive; do not make them publicly accessible.
 - Audit fields (`created_by`, `modified_by`) must be populated by views on create/update. Do not skip them — the contract log and admin both surface these.
-- Some shipment API endpoints are CSRF-exempt (by design for HTMX). Do not mark additional endpoints CSRF-exempt without careful review.
+- No shipment endpoint is CSRF-exempt (removed 2026-12-14; every JS caller sends `X-CSRFToken` and nothing uses HTMX for them). Do not add `csrf_exempt` to a session-authenticated view.
+- **Company scoping helper:** look up company-owned records by id with `get_scoped_or_404(request, Model_or_queryset, **lookup)` or filter with `scoped(qs, company)` from `contracts/services/company_scope.py`. `COMPANY_PATHS` there is the single map from each model to its company (Clin goes through `contract__company`). Another company's record is a 404, never a 403. A view with a catch-all `except Exception` must re-raise `SCOPE_EXCEPTIONS` first. `ActiveCompanyQuerysetMixin` uses the same map.
+- **New int-id routes** in `contracts` / `transactions` fail `contracts/tests/test_company_isolation.py::RouteReviewTests` until they are classified in `ROUTE_REVIEW`. Company-owned ones also need an `ISOLATION_CASES` entry.
 
 ---
 
@@ -604,7 +606,7 @@ Partner Commission Reconciliation matching normalizes contract numbers using `st
 
 13. **There is no longer a standalone CLIN edit page.** CLIN field edits are handled by the Transactions edit modal (`openTransactionsEditModal`). Do not re-add a dedicated CLIN edit view or `/contracts/clin/<pk>/edit/` route without removing the Transaction wiring from `clin_detail.html` first.
 
-14. **`IdiqContract` has no `company` FK.** Do not try to apply company-level SharePoint root overrides to IDIQ path resolution. Use `get_sharepoint_prefix()` directly for IDIQ folder patterns and root fallbacks.
+14. **IDIQ path resolution ignores `IdiqContract.company`.** `IdiqContract` has a `company` FK (migration 0081, 2026-06), but every IDIQ that predates it was stamped company 1 by `default=1`, so the value is not trustworthy for old rows. Do not try to apply company-level SharePoint root overrides to IDIQ path resolution. Use `get_sharepoint_prefix()` directly for IDIQ folder patterns and root fallbacks.
 
 15. **`documents_browser.html` payload key switches by mode.** The template uses `IS_DRAFT`, `IS_IDIQ`, and contract mode to choose auth params and Save Path payloads (`draft_id`, `idiq_id`, or `contract_id` plus `file_path`). If you change the browser payload shape, update all branches together.
 
@@ -612,7 +614,7 @@ Partner Commission Reconciliation matching normalizes contract numbers using `st
 
 17. **`window.__someBoundGuard` guards in scripts that run on page reload will prevent all listeners from registering after the first load.** The `window.__guard = true` pattern is only safe when scripts are injected into an existing DOM via `innerHTML` (where they could run multiple times in one page lifetime without a full reload). For standalone pages that reload normally (like `reminders_popup.html`), this guard causes the entire IIFE to exit on every reload after the first, silently removing all click handlers. Only use `window.__bound` guards in partials that are injected via `innerHTML` — i.e. `notes_popup_tab_panel.html` via `activateScriptsInNotesTabPanel`. Do not copy this pattern into standalone page scripts.
 
-18. **`idiq_list` is a global (non-company-scoped) list view by design.** Do not add `ActiveCompanyQuerysetMixin` to it because `IdiqContract` has no company FK.
+18. **The IDIQ pages (`idiq_list`, detail, edit, close/reopen/delete, pair create/delete, `idiq_details_api`, the IDIQ documents browser) are global (not company-scoped) for now.** `IdiqContract` has a `company` FK (migration 0081, 2026-06), but every IDIQ that predates it was stamped company 1 by `default=1`, so the value is not trustworthy for old rows. Do not add `ActiveCompanyQuerysetMixin` or `company_scope` to them until the old rows have correct companies; then add `IdiqContract` / `IdiqContractDetails` to `COMPANY_PATHS` and move their routes from `deferred` to `tested` in `test_company_isolation.py`.
 
 19. **Never compute `pod_status` inline, and never write `Clin.pod_complete` outside `clin_pod_complete_api` and `_sync_clin_ship_fields`.** Do not put `pod_complete` on `ClinForm`. See the POD complete footguns in section 2.
 

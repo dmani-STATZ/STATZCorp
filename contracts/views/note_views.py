@@ -12,6 +12,12 @@ from django.utils import timezone
 
 from STATZWeb.decorators import conditional_login_required
 from ..models import Note, Contract, Clin, Reminder
+from ..services.company_scope import (
+    SCOPE_EXCEPTIONS,
+    get_scoped_or_404,
+    is_company_scoped,
+    scoped,
+)
 from ..forms import NoteForm
 
 User = get_user_model()
@@ -93,9 +99,13 @@ def bulk_annotate_notes_for_current_user(notes, request):
 def add_note(request, content_type_id, object_id):
     content_type = get_object_or_404(ContentType, id=content_type_id)
     model_cls = content_type.model_class()
-    qs = model_cls.objects
-    # If model has company, scope by active company
-    if any(f.name == 'company' for f in model_cls._meta.fields):
+    if model_cls is None:
+        return redirect(request.META.get('HTTP_REFERER', '/'))
+    qs = model_cls.objects.all()
+    # Company-owned models are scoped to the active company.
+    if is_company_scoped(model_cls):
+        qs = scoped(qs, getattr(request, 'active_company', None))
+    elif any(f.name == 'company' for f in model_cls._meta.fields):
         qs = qs.filter(company=request.active_company)
     content_object = get_object_or_404(qs, id=object_id)
     
@@ -194,7 +204,7 @@ def add_note(request, content_type_id, object_id):
 
 @conditional_login_required
 def delete_note(request, note_id):
-    note = get_object_or_404(Note.objects.select_related('created_by', 'assigned_to'), id=note_id)
+    note = get_scoped_or_404(request, Note.objects.select_related('created_by', 'assigned_to'), id=note_id)
     
     # Check if the user has permission to delete this note
     if note.created_by != request.user and not request.user.is_staff:
@@ -257,7 +267,7 @@ def delete_note(request, note_id):
 
 @conditional_login_required
 def note_update(request, pk):
-    note = get_object_or_404(Note.objects.select_related('created_by', 'assigned_to'), id=pk)
+    note = get_scoped_or_404(request, Note.objects.select_related('created_by', 'assigned_to'), id=pk)
 
     # Permission: creator, assignee, or reminder_user on an attached reminder (no staff bypass)
     is_reminder_user = note.note_reminders.filter(reminder_user=request.user).exists()
@@ -346,7 +356,7 @@ def note_detail_json(request, pk):
     Return JSON with note content and the note's first reminder (if any), ordered by id.
     Used by the edit-note modal to prefill fields.
     """
-    note = get_object_or_404(Note.objects.select_related('created_by', 'assigned_to'), id=pk)
+    note = get_scoped_or_404(request, Note.objects.select_related('created_by', 'assigned_to'), id=pk)
 
     reminder = note.note_reminders.order_by('id').first()
     reminder_data = None
@@ -519,7 +529,11 @@ def get_combined_notes(request, contract_id, clin_id=None):
     Returns both sets of notes sorted by creation date.
     """
     try:
-        contract = get_object_or_404(Contract.objects.select_related('idiq_contract', 'status'), id=contract_id)
+        contract = get_scoped_or_404(
+            request,
+            Contract.objects.select_related('idiq_contract', 'status'),
+            id=contract_id,
+        )
         contract_type = ContentType.objects.get_for_model(Contract)
         clin_type = ContentType.objects.get_for_model(Clin)
         
@@ -542,8 +556,8 @@ def get_combined_notes(request, contract_id, clin_id=None):
         
         # If a CLIN ID is provided, get CLIN notes as well
         if clin_id:
-            clin = get_object_or_404(Clin, id=clin_id)
-            
+            clin = get_object_or_404(Clin, id=clin_id, contract=contract)
+
             clin_notes = Note.objects.filter(
                 content_type=clin_type,
                 object_id=clin_id
@@ -605,7 +619,9 @@ def get_combined_notes(request, contract_id, clin_id=None):
             'success': True,
             'notes_html': notes_html
         })
-        
+
+    except SCOPE_EXCEPTIONS:
+        raise
     except Exception as e:
         import traceback
         print(f"Error in get_combined_notes: {str(e)}")

@@ -1,6 +1,5 @@
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
-from django.views.decorators.csrf import csrf_exempt
 import json
 import logging
 from django.contrib.contenttypes.models import ContentType
@@ -13,6 +12,7 @@ from django.utils.dateparse import parse_date
 
 from STATZWeb.decorators import conditional_login_required
 from ..models import Clin, ClinShipment, PaymentHistory
+from ..services.company_scope import SCOPE_EXCEPTIONS, get_scoped_or_404
 from ..services.pod_status import compute_pod_status
 from ..services.shipment_payments import (
     CENT,
@@ -192,7 +192,7 @@ def _parse_money_total(raw, label):
     return value.quantize(CENT)
 
 
-@csrf_exempt
+@conditional_login_required
 @require_http_methods(["POST"])
 def create_shipment(request):
     """Create a new shipment."""
@@ -208,7 +208,7 @@ def create_shipment(request):
             logger.error("No CLIN ID provided")
             raise ValueError('CLIN ID is required')
             
-        clin = get_object_or_404(Clin, id=clin_id)
+        clin = get_scoped_or_404(request, Clin, id=clin_id)
         logger.debug(f"Found CLIN: {clin.id}")
         
         if not data.get('ship_qty'):
@@ -242,7 +242,9 @@ def create_shipment(request):
             'shipment_id': shipment.id,
             'ship_date': shipment.ship_date.isoformat() if shipment.ship_date else None,
         })
-        
+
+    except SCOPE_EXCEPTIONS:
+        raise
     except ValueError as e:
         logger.error(f"Validation error: {str(e)}")
         return JsonResponse({
@@ -284,6 +286,8 @@ def update_shipment_name(request, shipment_id):
             'name': shipment.name,
             'display_name': shipment.name or None,
         })
+    except SCOPE_EXCEPTIONS:
+        raise
     except Exception as e:
         return JsonResponse({'error': str(e)}, status=500)
 
@@ -299,7 +303,7 @@ def _decimal_qty_differs(old, new):
     return Decimal(str(old)) != Decimal(str(new))
 
 
-@csrf_exempt
+@conditional_login_required
 @require_http_methods(["POST"])
 def update_shipment(request, shipment_id):
     """Update an existing shipment."""
@@ -385,19 +389,21 @@ def update_shipment(request, shipment_id):
         return JsonResponse({
             'success': True
         })
-        
+
+    except SCOPE_EXCEPTIONS:
+        raise
     except Exception as e:
         return JsonResponse({
             'success': False,
             'error': str(e)
         }, status=400)
 
-@csrf_exempt
+@conditional_login_required
 @require_http_methods(["POST"])
 def delete_shipment(request, shipment_id):
     """Delete a shipment."""
     try:
-        shipment = get_object_or_404(ClinShipment, id=shipment_id)
+        shipment = get_scoped_or_404(request, ClinShipment, id=shipment_id)
         clin = shipment.clin
         with transaction.atomic():
             ledger_rows = list(PaymentHistory.objects.filter(
@@ -413,7 +419,9 @@ def delete_shipment(request, shipment_id):
         return JsonResponse({
             'success': True
         })
-        
+
+    except SCOPE_EXCEPTIONS:
+        raise
     except Exception as e:
         return JsonResponse({
             'success': False,
@@ -421,12 +429,13 @@ def delete_shipment(request, shipment_id):
         }, status=400)
 
 # Optional: View for loading shipments via AJAX
+@conditional_login_required
 @require_http_methods(["GET"])
 def get_clin_shipments(request, clin_id):
     """Get HTML for shipments section."""
     from django.template.loader import render_to_string
-    
-    clin = get_object_or_404(Clin, id=clin_id)
+
+    clin = get_scoped_or_404(request, Clin, id=clin_id)
     html = render_to_string('contracts/partials/clin_shipments.html', {
         'clin': clin,
         'mode': request.GET.get('mode', 'detail')
@@ -438,7 +447,7 @@ def get_clin_shipments(request, clin_id):
     })
 
 
-@csrf_exempt
+@conditional_login_required
 @require_http_methods(["POST"])
 def complete_clin_shipping(request, clin_id):
     """
@@ -447,7 +456,7 @@ def complete_clin_shipping(request, clin_id):
     """
     try:
         data = json.loads(request.body)
-        clin = get_object_or_404(Clin, id=clin_id)
+        clin = get_scoped_or_404(request, Clin, id=clin_id)
 
         ship_date = data.get('ship_date')
         ship_qty = data.get('ship_qty')
@@ -469,6 +478,8 @@ def complete_clin_shipping(request, clin_id):
             'ship_qty': float(ship_qty)
         })
 
+    except SCOPE_EXCEPTIONS:
+        raise
     except ValueError as e:
         return JsonResponse({'success': False, 'error': str(e)}, status=400)
     except Exception as e:

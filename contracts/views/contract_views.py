@@ -36,6 +36,7 @@ from ..models import (
     GovAction,
 )
 from .mixins import ActiveCompanyQuerysetMixin
+from contracts.services.company_scope import SCOPE_EXCEPTIONS, get_scoped_or_404
 from contracts.services.sharepoint_paths import (
     build_explorer_uri,
     resolve_contract_folder_path,
@@ -625,7 +626,11 @@ def toggle_contract_field(request, contract_id):
         'cmmc_l3',
     }
     try:
-        contract = get_object_or_404(Contract.objects.select_related('idiq_contract', 'status', 'company'), id=contract_id)
+        contract = get_scoped_or_404(
+            request,
+            Contract.objects.select_related('idiq_contract', 'status', 'company'),
+            id=contract_id,
+        )
         data = json.loads(request.body)
         field = data.get('field')
         
@@ -649,6 +654,8 @@ def toggle_contract_field(request, contract_id):
             'status': new_value,
             'message': f'Contract {field} updated successfully'
         })
+    except SCOPE_EXCEPTIONS:
+        raise
     except Exception as e:
         logger.error(f"Error toggling contract field: {str(e)}")
         return JsonResponse({'success': False, 'error': str(e)}, status=500)
@@ -660,7 +667,11 @@ def toggle_expedite_status(request, contract_id):
     Handle expedite actions: initiate, successful, use, reset
     """
     try:
-        contract = get_object_or_404(Contract.objects.select_related('idiq_contract', 'status', 'company'), id=contract_id)
+        contract = get_scoped_or_404(
+            request,
+            Contract.objects.select_related('idiq_contract', 'status', 'company'),
+            id=contract_id,
+        )
         data = json.loads(request.body)
         action = data.get('action')  # 'initiate', 'successful', 'use', or 'reset'
         
@@ -738,13 +749,15 @@ def toggle_expedite_status(request, contract_id):
             response_data['useddate'] = expedite.useddate.strftime('%Y-%m-%d %H:%M')
         
         return JsonResponse(response_data)
+    except SCOPE_EXCEPTIONS:
+        raise
     except Exception as e:
         logger.error(f"Error handling expedite status: {str(e)}")
         return JsonResponse({'success': False, 'error': str(e)}, status=500)
 
 
 @method_decorator(conditional_login_required, name='dispatch')
-class ContractReviewView(DetailView):
+class ContractReviewView(ActiveCompanyQuerysetMixin, DetailView):
     model = Contract
     template_name = 'contracts/contract_review.html'
     context_object_name = 'contract'
@@ -803,7 +816,11 @@ class ContractReviewView(DetailView):
 @conditional_login_required
 def mark_contract_reviewed(request, pk):
     if request.method == 'POST':
-        contract = get_object_or_404(Contract.objects.select_related('idiq_contract', 'status', 'company'), pk=pk)
+        contract = get_scoped_or_404(
+            request,
+            Contract.objects.select_related('idiq_contract', 'status', 'company'),
+            pk=pk,
+        )
         contract.reviewed = True
         contract.reviewed_by = request.user
         contract.reviewed_on = timezone.now()

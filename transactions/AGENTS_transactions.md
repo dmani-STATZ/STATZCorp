@@ -124,6 +124,7 @@ This is a **glue/audit app** — thin in domain logic, but structurally fragile 
 
 - All four views are decorated `@login_required`. Do not remove these.
 - `transaction_edit_field` is the only write endpoint. It validates via `EditFieldForm.is_valid()` and `utils.set_field_value` before calling `.save()`. Both gates must pass.
+- **Company scoping:** `transaction_list`, `transaction_detail`, and `transaction_edit_field` 404 when the target object is company-owned (listed in `contracts.services.company_scope.COMPANY_PATHS`) and outside `request.active_company`. Global models (Supplier) are unaffected. History for a deleted company-owned row also 404s. Do not remove these checks; `contracts/tests/test_company_isolation.py` covers them.
 - The POST body must include `X-CSRFToken` (sent by the modal JS). Do not remove or weaken the CSRF wiring in `transaction_modal.html`.
 - `Transaction` records, including their notes, are historical audit data. `TransactionAdmin` has `readonly_fields` — do not convert those to editable without explicit intent.
 - `_fk_choices` queries the database for FK option lists capped at 500 rows. Removing the cap risks slow page loads for large tables.

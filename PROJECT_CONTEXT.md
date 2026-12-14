@@ -50,7 +50,7 @@ Multi-app Django monolith. All apps share one process, one database, one auth la
 
 **URL prefix:** `/contracts/`
 
-**Critical note:** Multi-tenant. Every queryset on company-scoped models must filter by `request.active_company`. Use `ActiveCompanyQuerysetMixin` on CBVs or manually filter in FBVs. Missing this leaks cross-tenant data.
+**Critical note:** Multi-tenant. Every queryset on company-scoped models must filter by `request.active_company`. Use `ActiveCompanyQuerysetMixin` on CBVs and `contracts/services/company_scope.py` (`get_scoped_or_404` / `scoped`) in FBVs; both read the same `COMPANY_PATHS` map. `contracts/tests/test_company_isolation.py` checks every int-id route. Missing this leaks cross-tenant data.
 
 #### SharePoint Integration
 

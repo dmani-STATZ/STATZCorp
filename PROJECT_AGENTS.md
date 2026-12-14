@@ -93,7 +93,7 @@ last_run_at     — None (null — task will run on first heartbeat)
 - Edit in the owning app first, then update downstream consumers in the same change.
 - Before renaming shared fields, URL names, templates, or JSON keys, run repo-wide search and update all call sites.
 - Preserve global auth/permission flow in `STATZWeb/middleware.py`, `users` models/admin, and view decorators.
-- Preserve company scoping (`request.active_company` and `contracts.views.mixins.ActiveCompanyQuerysetMixin`) for company-owned data.
+- Preserve company scoping (`request.active_company` and `contracts.views.mixins.ActiveCompanyQuerysetMixin`) for company-owned data. By-id lookups on company-owned models go through `contracts/services/company_scope.py` (`get_scoped_or_404` / `scoped`); new int-id routes in `contracts` / `transactions` must be classified in `contracts/tests/test_company_isolation.py`.
 - Do not bypass model `save()` on tracked models (`Contract`, `Clin`, `ClinShipment` for `pod_date`, `Supplier`) when audit history is required; `transactions` depends on save signals.
 - Treat `templates/base_template.html` as a shared contract. URL-name changes there break multiple apps.
 - Keep SQL execution guardrails in `reports/utils.py` (`run_select`, `is_safe_select`) and do not bypass them in views.
