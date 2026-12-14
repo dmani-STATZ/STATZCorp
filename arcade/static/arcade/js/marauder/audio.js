@@ -35,7 +35,7 @@ export function createAudio() {
         if (!AC) return;
         ctx = new AC();
         master = ctx.createGain();
-        master.gain.value = 0.5;
+        master.gain.value = muted ? 0 : 0.5;
         master.connect(ctx.destination);
         musicGain = ctx.createGain();
         musicGain.gain.value = 0.18;
@@ -134,11 +134,16 @@ export function createAudio() {
                 case "pickup":    blip(660, 0.06, "square", 0.2); setTimeout(() => blip(990, 0.08, "square", 0.2), 60); break;
                 case "emp":       noise(0.5, 0.6, 2200); blip(220, 0.4, "sawtooth", 0.2); break;
                 case "boss":      blip(70, 0.6, "sawtooth", 0.4); break;
+                case "zap":       blip(1400 + Math.random() * 400, 0.04, "sawtooth", 0.05); break;
+                case "bossdown":  noise(0.9, 0.7, 700); blip(110, 0.5, "square", 0.3); setTimeout(() => blip(165, 0.6, "square", 0.25), 220); break;
                 case "gameover":  blip(330, 0.2, "square", 0.3); setTimeout(() => blip(220, 0.4, "square", 0.3), 180); break;
             }
         },
         toggleMute() {
-            muted = !muted;
+            return this.setMuted(!muted);
+        },
+        setMuted(value) {
+            muted = !!value;
             if (master) master.gain.value = muted ? 0 : 0.5;
             return muted;
         },

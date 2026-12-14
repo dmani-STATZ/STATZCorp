@@ -29,7 +29,7 @@ export async function startRun() {
     return res.json();
 }
 
-export async function submitRun(session, stats) {
+export async function submitRun(session, stats, summary) {
     // Order must equal server CHECKSUM_FIELDS: seed, score, distance_m,
     // duration_ms, enemies_killed, wave_reached.
     const msg = [
@@ -48,6 +48,9 @@ export async function submitRun(session, stats) {
             seed: session.seed,
             started_at: session.started_at,
             checksum,
+            // Informational only (loadout, best combo, bosses); NOT checksummed
+            // and never graded server-side.
+            summary: summary || {},
         },
         stats
     );
@@ -63,4 +66,30 @@ export async function submitRun(session, stats) {
         throw new Error("submit failed: " + reason);
     }
     return res.json();
+}
+
+// Hangar endpoints. Both return {hangar: {...}} on success AND on a 400 (with
+// `error`/`reason`), so the UI can always resync to the server's truth.
+async function postHangar(url, body) {
+    const res = await fetch(url, {
+        method: "POST",
+        headers: { "X-CSRFToken": getCookie("csrftoken"), "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+    });
+    let data = {};
+    try { data = await res.json(); } catch (e) { /* non-JSON error page */ }
+    if (!res.ok) {
+        const err = new Error(data.error || ("request failed: " + res.status));
+        err.hangar = data.hangar || null;
+        throw err;
+    }
+    return data;
+}
+
+export function hangarBuy(key) {
+    return postHangar(CFG.hangarBuyUrl, { key });
+}
+
+export function hangarLoadout(weapon) {
+    return postHangar(CFG.hangarLoadoutUrl, { weapon });
 }

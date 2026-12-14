@@ -28,7 +28,26 @@ from .services_marauder import (
     get_global_top,
     get_user_top,
     get_user_rank,
+    HangarError,
+    buy_upgrade,
+    get_loadout,
+    hangar_state,
+    set_loadout_weapon,
 )
+
+
+def _script_json(obj) -> str:
+    """
+    JSON for embedding inside a <script> block via |safe. json.dumps alone
+    leaves "</script>" intact, and the leaderboard carries users' full names,
+    so escape the HTML-significant characters as JSON unicode escapes.
+    """
+    return (
+        json.dumps(obj)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
 
 
 def _get_or_create_profile(user) -> PilotProfile:
@@ -94,8 +113,9 @@ def play(request):
         "callsign": profile.callsign or request.user.username,
         "personal_top": personal_top,
         "global_top": global_top,
-        "global_top_json": json.dumps(global_top),
-        "personal_top_json": json.dumps(personal_top),
+        "global_top_json": _script_json(global_top),
+        "personal_top_json": _script_json(personal_top),
+        "hangar_json": _script_json(hangar_state(profile)),
     }
     return render(request, "arcade/marauder.html", context)
 
@@ -121,6 +141,8 @@ def run_start(request):
         "started_at": started_at_iso,
         "server_time": started_at_iso,
         "callsign": profile.callsign or request.user.username,
+        # Snapshot of the hangar at launch. Buying mid-run never changes a run.
+        "loadout": get_loadout(profile),
     })
 
 
@@ -191,8 +213,12 @@ def run_submit(request):
     except (ValueError, TypeError):
         started_at = timezone.now()
 
+    # Free-form, client-supplied run summary (loadout, best combo, bosses...).
+    # Informational only -- never graded -- so just keep it a small dict.
     summary = data.get("summary")
-    state_json = json.dumps(summary) if summary is not None else "{}"
+    state_json = json.dumps(summary) if isinstance(summary, dict) else "{}"
+    if len(state_json) > 4000:
+        state_json = "{}"
 
     try:
         with transaction.atomic():
@@ -212,7 +238,10 @@ def run_submit(request):
                 started_at=started_at,
             )
             # Always count the run + bank credits; only valid runs move the PB.
-            profile = _get_or_create_profile(request.user)
+            # Row lock: the hangar's buy_upgrade() also locks this row, so a
+            # purchase racing a submit can't lose the deduction or the payout.
+            _get_or_create_profile(request.user)
+            profile = PilotProfile.objects.select_for_update().get(user=request.user)
             profile.total_runs += 1
             if status == MarauderRun.STATUS_VALID:
                 profile.credits += stats["credits_earned"]
@@ -277,3 +306,44 @@ def leaderboard(request):
             "personal_top": personal_top,
         },
     )
+
+
+def _json_body(request) -> dict:
+    try:
+        data = json.loads(request.body.decode("utf-8") or "{}")
+    except (ValueError, UnicodeDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _hangar_error(err: HangarError, profile) -> JsonResponse:
+    return JsonResponse(
+        {"error": err.message, "reason": err.reason, "hangar": hangar_state(profile)},
+        status=400,
+    )
+
+
+@login_required
+@require_POST
+def hangar_buy(request):
+    """Buy the next level of one hangar upgrade with banked credits."""
+    _get_or_create_profile(request.user)
+    key = str(_json_body(request).get("key", ""))
+    try:
+        profile = buy_upgrade(request.user, key)
+    except HangarError as err:
+        return _hangar_error(err, _get_or_create_profile(request.user))
+    return JsonResponse({"status": "ok", "hangar": hangar_state(profile)})
+
+
+@login_required
+@require_POST
+def hangar_loadout(request):
+    """Pick the starting weapon (must already be unlocked)."""
+    _get_or_create_profile(request.user)
+    weapon = str(_json_body(request).get("weapon", ""))
+    try:
+        profile = set_loadout_weapon(request.user, weapon)
+    except HangarError as err:
+        return _hangar_error(err, _get_or_create_profile(request.user))
+    return JsonResponse({"status": "ok", "hangar": hangar_state(profile)})

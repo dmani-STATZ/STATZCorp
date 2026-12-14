@@ -79,6 +79,11 @@ Backyard Marauder (`/arcade/marauder/`) is a real-time shooter, separate from th
 - Any leaderboard field that renders another user's server-supplied data via `innerHTML` or `insertAdjacentHTML` must go through `escapeHtml()` first. Fields sourced from the *current* player's own local run state are not subject to this rule.
 - `game.autoFire` in `main.js` must default to `false`. If a future settings/accessibility feature exposes it as a toggle, gate the default through that setting rather than hardcoding `true` again.
 - Any display value derived from a tunable `const.js` constant (bounty multiplier, difficulty numbers, anything a player sees on screen) must read the constant, never a hardcoded literal that happens to match it today.
+- Gameplay rules live in `sim.js`, which must stay DOM-free (no `document` / `window` / canvas). `main.js` renders and wires UI only. Render-only randomness (shake, lightning jitter) uses `Math.random()`; anything that changes game state uses `g.rng`.
+- The hangar catalog (costs, max levels, `per_level` effects) lives ONLY in `services_marauder.HANGAR_CATALOG`; the client reads it from `window.MARAUDER.hangar`. Don't copy prices into JS. An upgrade that multiplies score or credits per kill must retune the plausibility ceilings in the same commit.
+- `MAX_NONBOSS_POINTS` / `MAX_BOSS_POINTS` in `services_marauder.py` mirror the richest non-boss / boss `points` in `enemies.js::ENEMY_DEFS`; `COMBO_MAX_MULT` is `[SERVER]`. The combo multiplier must never apply to boss kills or distance score. `__selftest__.html` asserts the mirror.
+- Every weapon must be able to damage a boss hovering at `y≈69` from a ship in the lower third (range ≥ ~250px, and a dead-ahead projectile). A boss you can't kill used to stall the run; `BOSS_DUEL_MAX_S` is the failsafe, not an excuse.
+- JSON embedded in Marauder templates with `|safe` must go through `views_marauder._script_json`, never bare `json.dumps`.
 - `director.js` changes must be re-verified against `__selftest__.html` before being considered safe to ship — that file is the regression guard for the exact bugs Phase 1 fixed (wave-size flattening, hauler-cap wave-ending, boss-skip-on-pool-full) plus same-seed wave-sequence determinism.
 
 ---

@@ -14,6 +14,11 @@
   in-flight run token dies on deploy.
 - Edit unapplied `0004_marauder.py` in place; do not generate a `0005_*`
   migration unless `0004` has already been applied in the target environment.
+- `MAX_NONBOSS_POINTS` / `MAX_BOSS_POINTS` in `services_marauder.py` mirror the
+  richest `points` in `enemies.js::ENEMY_DEFS`; change them in the same commit.
+  Hangar prices live only in `HANGAR_CATALOG` (server), never in JS.
+- `sim.js` stays DOM-free; run `__selftest__.html` (incl. the bot) after
+  touching `sim.js`, `director.js`, `enemies.js` or `weapons.js`.
 - Nothing in the Marauder subsystem may import from the puzzle framework.
   The only allowed coupling is `lobby()` importing `get_global_top`.
 

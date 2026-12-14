@@ -20,6 +20,9 @@ import { createDirector, updateDirector } from "./director.js";
 import { createPools } from "./entities.js";
 import { WAVE_INTERVAL, HAULER_UNLOCK_S, MAX_HAULERS_PER_WAVE, BOSS_EVERY_M, MAX_LIVE_ENEMIES, SPAWN_SOFT_CAP_FRAC, BOSS_CLEAR_THRESHOLD } from "./const.js";
 import { pincer, EARLY_FORMATIONS } from "./formations.js";
+import { BOSS_ORDER, COMBO_MAX_MULT, SCORE_PER_METER, BOUNTY_SCORE_MULT } from "./const.js";
+import { ENEMY_DEFS } from "./enemies.js";
+import { createGame, stepGame, runStats } from "./sim.js";
 
 const out = document.getElementById("out");
 let pass = 0, fail = 0;
@@ -67,10 +70,17 @@ function fakeGame() {
 }
 let g = fakeGame();
 WEAPONS.scatter.fire(g, g.player, 1);
-check("scatter tier1 emits 2 pellets", g.pools.pBullets.count === 2);
+// Odd counts on purpose: a center pellet must always exist (see weapons.js).
+check("scatter tier1 emits 3 pellets", g.pools.pBullets.count === 3);
 g = fakeGame();
 WEAPONS.scatter.fire(g, g.player, 5);
-check("scatter tier5 emits 6 pellets", g.pools.pBullets.count === 6);
+check("scatter tier5 emits 7 pellets", g.pools.pBullets.count === 7);
+{
+    const sg = fakeGame();
+    WEAPONS.scatter.fire(sg, sg.player, 1);
+    const straight = sg.pools.pBullets.active.slice(0, sg.pools.pBullets.count).some((b) => Math.abs(b.vx) < 1e-6);
+    check("scatter always has a dead-ahead pellet", straight);
+}
 g = fakeGame();
 WEAPONS.vulcan.fire(g, g.player, 1);
 check("vulcan tier1 emits 2 bolts", g.pools.pBullets.count === 2);
@@ -280,6 +290,135 @@ check(
         "director.js: pre-boss fires early when enemies <= BOSS_CLEAR_THRESHOLD",
         g.boss !== null
     );
+}
+
+// ---- expanded roster / weapons (UX + combat pass) ---------------------
+
+g = fakeGame();
+WEAPONS.flak.fire(g, g.player, 1);
+check("flak fires one shell carrying an 8-pellet burst at tier 1",
+    g.pools.pBullets.count === 1 && g.pools.pBullets.active[0].burst === 8);
+
+{
+    const hits = [];
+    const fg = {
+        pools: createPools(), player: { x: 240, y: 300 }, rng: makeRng("arc"), arcs: [],
+        hitEnemy: (e) => hits.push(e),
+    };
+    for (let i = 0; i < 4; i++) {
+        const e = fg.pools.enemies.acquire();
+        Object.assign(e, { x: 240 + i * 30, y: 240, hp: 5 });
+    }
+    WEAPONS.arc.fire(fg, fg.player, 2);  // 1 + tier = 3 targets
+    check("arc chains to 1 + tier targets", hits.length === 3 && new Set(hits).size === 3);
+}
+
+// Server mirror: richest non-boss / boss points must match services_marauder.py
+// (MAX_NONBOSS_POINTS = 150, MAX_BOSS_POINTS = 2500). If this fails, retune the
+// server ceiling in the same commit.
+{
+    const defs = Object.values(ENEMY_DEFS);
+    const nonBoss = Math.max(...defs.filter((d) => !d.boss).map((d) => d.points));
+    const boss = Math.max(...defs.filter((d) => d.boss).map((d) => d.points));
+    check("enemy points match server MAX_NONBOSS_POINTS=150 / MAX_BOSS_POINTS=2500",
+        nonBoss === 150 && boss === 2500);
+    check("every BOSS_ORDER entry is a boss def",
+        BOSS_ORDER.every((k) => ENEMY_DEFS[k] && ENEMY_DEFS[k].boss));
+}
+
+// Boss rotation: three consecutive milestones spawn the three bosses in order.
+{
+    const seen = [];
+    const bg = {
+        pools: createPools(), rng: stubRng({}), elapsed: 100, distanceM: 0,
+        boss: null, wave: 0, director: createDirector(), banner: "", bannerMs: 0, audio: null,
+    };
+    for (let k = 1; k <= 4; k++) {
+        bg.distanceM = BOSS_EVERY_M * k;
+        bg.pools.enemies.clear(); bg.boss = null;
+        updateDirector(bg, 0.016);           // enter pre-boss
+        updateDirector(bg, 0.016);           // empty field -> spawn now
+        if (bg.boss) seen.push(bg.boss.type + ":" + bg.boss.maxHp);
+    }
+    const base = ENEMY_DEFS[BOSS_ORDER[0]].hp;
+    check("bosses rotate in BOSS_ORDER", seen.slice(0, 3).map((s) => s.split(":")[0]).join() === BOSS_ORDER.join());
+    check("boss HP grows on the second cycle", Number(seen[3].split(":")[1]) > base);
+}
+
+// ---- headless bot: whole runs through sim.js -------------------------
+//
+// An invulnerable bot that tracks the nearest enemy and holds fire. Exercises
+// every enemy type, every boss and phase, both new weapons and the combo,
+// then checks the run against the SERVER's plausibility ceilings (mirrored
+// here from services_marauder.py). If a ceiling check fails, an honest player
+// could get flagged -- retune the server, don't loosen the test.
+function botRun(seed, weapon, seconds) {
+    const input = { targetX: 240, targetY: 300, firing: true, empQueued: false };
+    const effects = { hullBonus: 0, empBonus: 0, tierBonus: 2, cadenceMult: 0.8,
+        magnetRadius: 90, startShield: false, weapon };
+    const bg = createGame({ session: { seed }, input, effects });
+    const types = new Set();
+    const steps = Math.round(seconds * 60);
+    let error = null;
+    try {
+        for (let s = 0; s < steps; s++) {
+            bg.player.invulnMs = 1e9;
+            const en = bg.pools.enemies;
+            let best = null;
+            for (let i = 0; i < en.count; i++) {
+                const e = en.active[i];
+                types.add(e.type);
+                if (!best || (e.boss && !best.boss) || (!best.boss && e.y > best.y)) best = e;
+            }
+            input.targetX = best ? best.x : 240;
+            input.targetY = 300;
+            stepGame(bg, 1 / 60, s % 1800 === 900);
+        }
+    } catch (err) { error = err; }
+    return { g: bg, types, error };
+}
+
+function serverCeilings(st, bossesMax) {
+    const d = st.distance_m, k = st.enemies_killed, sec = st.duration_ms / 1000;
+    return {
+        score: SCORE_PER_METER * BOUNTY_SCORE_MULT * d + 150 * BOUNTY_SCORE_MULT * COMBO_MAX_MULT * k
+            + 2500 * BOUNTY_SCORE_MULT * Math.floor(d / BOSS_EVERY_M) + 1000,
+        credits: 1000 * k + 3000,
+        kills: sec * 14 + 12,
+        distance: sec * 37.5 * 1.2 + 25,
+    };
+}
+
+{
+    const allTypes = new Set();
+    let bossesTotal = 0, errors = [], ceilingFails = [];
+    for (const weapon of ["vulcan", "scatter", "laser", "seeker", "flak", "arc"]) {
+        const r = botRun("bot-" + weapon, weapon, 420);
+        r.types.forEach((t) => allTypes.add(t));
+        bossesTotal += r.g.bossesKilled;
+        if (r.error) errors.push(weapon + ": " + r.error.message);
+        const st = runStats(r.g);
+        const c = serverCeilings(st);
+        if (st.score > c.score) ceilingFails.push(`${weapon} score ${st.score} > ${Math.round(c.score)}`);
+        if (st.credits_earned > c.credits) ceilingFails.push(`${weapon} credits`);
+        if (st.enemies_killed > c.kills) ceilingFails.push(`${weapon} kill rate`);
+        if (st.distance_m > c.distance) ceilingFails.push(`${weapon} distance`);
+        const div = document.createElement("div");
+        div.textContent = `  bot ${weapon}: score ${st.score}, kills ${st.enemies_killed}, `
+            + `bosses ${r.g.bossesKilled}, best combo ${r.g.bestCombo}, tier ${r.g.weapon.tier}, ${st.distance_m}m`;
+        out.appendChild(div);
+    }
+    check("bot: no exceptions across six 7-minute runs" + (errors.length ? " — " + errors.join("; ") : ""), errors.length === 0);
+    const expect = Object.keys(ENEMY_DEFS);
+    const missing = expect.filter((t) => !allTypes.has(t));
+    check("bot: every enemy type appeared" + (missing.length ? " — missing " + missing.join(",") : ""), missing.length === 0);
+    check("bot: bosses were killed (" + bossesTotal + ")", bossesTotal >= 3);
+    check("bot: honest runs stay under server ceilings" + (ceilingFails.length ? " — " + ceilingFails.join("; ") : ""),
+        ceilingFails.length === 0);
+
+    const a1 = runStats(botRun("det-seed", "arc", 120).g);
+    const a2 = runStats(botRun("det-seed", "arc", 120).g);
+    check("sim: same seed + same inputs = identical run stats", JSON.stringify(a1) === JSON.stringify(a2));
 }
 
 const summary = document.createElement("h3");

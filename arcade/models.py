@@ -133,6 +133,11 @@ class PilotProfile(models.Model):
         default=0,
         help_text="Denormalized personal-best score for cheap lobby display.",
     )
+    # Hangar: purchased upgrade levels as JSON ({"hull": 2, "unlock_laser": 1}).
+    # TextField + json, not JSONField -- same MSSQL/SQLite reasoning as
+    # ArcadeAttempt.state. Read/write only via services_marauder hangar helpers.
+    upgrades = models.TextField(blank=True, default="{}")
+    loadout_weapon = models.CharField(max_length=16, default="vulcan")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

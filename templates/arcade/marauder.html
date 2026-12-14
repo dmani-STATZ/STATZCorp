@@ -69,12 +69,31 @@
     .mar-scores th { color: #37d6ff; text-align: left; border-bottom: 1px solid #26406b; }
     .mar-scores td { padding: 1px 0; }
     .mar-key { color: #ffd83b; }
+    #mar-over-stats { display: grid; grid-template-columns: 1fr 1fr; gap: .15rem 1.5rem; }
+    #mar-over-stats > .col-12 { grid-column: 1 / -1; }
     #mar-mute {
         position: absolute; top: 8px; right: 10px; z-index: 20;
         background: rgba(6,10,26,.8); color:#37d6ff; border:1px solid #37d6ff;
         border-radius: 4px; font-family: monospace; cursor: pointer; padding: 2px 8px;
     }
     .mar-hidden { display: none !important; }
+    .mar-panel { max-height: 100%; overflow-y: auto; }
+    .mar-btn-row { display: flex; gap: .5rem; }
+    .mar-btn-row > .btn-danger { flex: 1 1 auto; }
+    /* Hangar */
+    .mar-hangar-head { color: #37d6ff; text-transform: uppercase; letter-spacing: 1px; margin: .75rem 0 .4rem; font-size: .8rem; }
+    .mar-hangar-row { display: grid; grid-template-columns: 1fr auto 7.5rem; gap: .75rem; align-items: center;
+        padding: .35rem 0; border-bottom: 1px solid #1a2a4a; }
+    .mar-hangar-row .btn { width: 100%; }
+    .mar-hangar-desc { font-size: .75rem; color: #8fa7d6; }
+    .mar-hangar-pips { display: flex; gap: 3px; }
+    .mar-hangar-pips span { width: 10px; height: 10px; border: 1px solid #37d6ff; display: inline-block; }
+    .mar-hangar-pips span.on { background: #37d6ff; }
+    .mar-weapon-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: .5rem; }
+    .mar-weapon { border: 1px solid #26406b; border-radius: .35rem; padding: .4rem .5rem; display: flex; flex-direction: column; gap: .25rem; }
+    .mar-weapon .btn { margin-top: auto; }
+    .mar-weapon.selected { border-color: #37d6ff; box-shadow: 0 0 8px rgba(55, 214, 255, .4); }
+    .mar-weapon.locked { opacity: .75; }
 </style>
 {% endblock extra_head %}
 
@@ -104,9 +123,12 @@
                 <p class="small mb-2">A jerry-rigged terrestrial craft against the whole ultra-capitalist galactic fringe. Endless. Permadeath. One-shot take.</p>
                 <ul class="small mb-3">
                     <li><span class="mar-key">Move</span> — mouse (the hull drifts with inertia)</li>
-                    <li><span class="mar-key">Fire</span> — hold left mouse (auto-fires)</li>
+                    <li><span class="mar-key">Fire</span> — hold left mouse</li>
                     <li><span class="mar-key">EMP flare</span> — right click / spacebar (limited charges)</li>
+                    <li><span class="mar-key">Pause</span> — P / Esc (auto-pauses if you switch away) · <span class="mar-key">Mute</span> — M</li>
                     <li>Grab branded crates: plating, overclock modules, sub-prime nukes, bounty multipliers</li>
+                    <li>Chain kills for a <span class="mar-key">combo</span> multiplier (up to x3). Getting hit breaks it.</li>
+                    <li>Spend banked credits in the <span class="mar-key">Hangar</span> on permanent upgrades and new guns.</li>
                 </ul>
                 <div class="mar-scores mb-3">
                     <div>
@@ -118,7 +140,10 @@
                         <tbody id="mar-start-personal"></tbody></table>
                     </div>
                 </div>
-                <button type="button" class="btn btn-danger w-100 fw-bold" id="mar-launch-btn">LAUNCH RUN</button>
+                <div class="mar-btn-row">
+                    <button type="button" class="btn btn-outline-info fw-bold" id="mar-hangar-btn">HANGAR</button>
+                    <button type="button" class="btn btn-danger fw-bold" id="mar-launch-btn">LAUNCH RUN <small class="fw-normal">(Enter)</small></button>
+                </div>
                 <p class="small text-secondary mt-2 mb-0" id="mar-start-msg"></p>
             </div>
         </div>
@@ -128,7 +153,7 @@
             <div class="mar-panel">
                 <h2 id="mar-over-title">Hull Breached</h2>
                 <p class="small mb-2" id="mar-over-killed"></p>
-                <div class="row small mb-3" id="mar-over-stats"></div>
+                <div class="small mb-3" id="mar-over-stats"></div>
                 <div class="mar-scores mb-3">
                     <div>
                         <table><thead><tr><th>#</th><th>Pilot</th><th>Score</th></tr></thead>
@@ -139,7 +164,26 @@
                         <tbody id="mar-over-personal"></tbody></table>
                     </div>
                 </div>
-                <button type="button" class="btn btn-danger w-100 fw-bold" id="mar-again-btn">FLY AGAIN</button>
+                <div class="mar-btn-row">
+                    <button type="button" class="btn btn-outline-info fw-bold" id="mar-over-hangar-btn">HANGAR</button>
+                    <button type="button" class="btn btn-danger fw-bold" id="mar-again-btn">FLY AGAIN <small class="fw-normal">(Enter)</small></button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Hangar overlay (rendered by hangar.js from window.MARAUDER.hangar) -->
+        <div class="mar-overlay mar-hidden" id="mar-hangar-overlay">
+            <div class="mar-panel">
+                <div class="d-flex justify-content-between align-items-center">
+                    <h2 class="mb-0">Hangar</h2>
+                    <span class="badge bg-warning text-dark fs-6" id="mar-hangar-credits"></span>
+                </div>
+                <p class="small mb-0 text-secondary">Upgrades are permanent and apply from your next launch.</p>
+                <div id="mar-hangar-body"></div>
+                <p class="small mt-2 mb-2" id="mar-hangar-msg"></p>
+                <div class="mar-btn-row">
+                    <button type="button" class="btn btn-outline-secondary fw-bold" id="mar-hangar-back">BACK (Esc)</button>
+                </div>
             </div>
         </div>
     </div>
@@ -150,6 +194,9 @@
         startUrl: "{% url 'arcade:marauder_start' %}",
         submitUrl: "{% url 'arcade:marauder_submit' %}",
         leaderboardUrl: "{% url 'arcade:marauder_leaderboard' %}",
+        hangarBuyUrl: "{% url 'arcade:marauder_hangar_buy' %}",
+        hangarLoadoutUrl: "{% url 'arcade:marauder_hangar_loadout' %}",
+        hangar: {{ hangar_json|default:"null"|safe }},
         callsign: "{{ callsign|escapejs }}",
         credits: {{ credits }},
         globalTop: {{ global_top_json|default:"[]"|safe }},
@@ -162,5 +209,6 @@
 <link rel="modulepreload" href="{% static 'arcade/js/marauder/loop.js' %}">
 <link rel="modulepreload" href="{% static 'arcade/js/marauder/canvas.js' %}">
 <link rel="modulepreload" href="{% static 'arcade/js/marauder/entities.js' %}">
+<link rel="modulepreload" href="{% static 'arcade/js/marauder/sim.js' %}">
 <script type="module" src="{% static 'arcade/js/marauder/main.js' %}?v={{ cache_version }}-{% now 'U' %}"></script>
 {% endblock extra_js %}

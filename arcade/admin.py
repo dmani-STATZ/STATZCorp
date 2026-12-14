@@ -35,7 +35,7 @@ class WordleRejectedGuessAdmin(admin.ModelAdmin):
 
 @admin.register(PilotProfile)
 class PilotProfileAdmin(admin.ModelAdmin):
-    list_display = ("user", "callsign", "credits", "best_score", "total_runs", "updated_at")
+    list_display = ("user", "callsign", "credits", "best_score", "total_runs", "loadout_weapon", "updated_at")
     search_fields = ("user__username", "callsign")
     readonly_fields = ("created_at", "updated_at")
 
