@@ -53,13 +53,13 @@ Functional spec and the two approved UI mockups live in `quote/docs/`:
 | `services/email_triage.py` | Jev (TypeSafe) triage: `build_state`, `classify` (one `system_one` call per email), the decision flow, conditional-update claims, `release_hold`, `request_manual_scan`. The only `quote` module that calls TypeSafe besides `mailbox_ai.py`. |
 | `services/blocklist.py` | `add_block` / `deactivate_block` / `find_code_block` (email → supplier → cage → domain, subdomains match) / `jev_block_choices`. |
 | `management/commands/backtest_quote_classifier.py`, `quote_pipeline_report.py` | Read-only: Jev recall per threshold against logged quotes; triage + scan rows for recent mail or one email. |
-| `views/email_scan.py`, `static/quote/js/email-scan.js` | `scan_email` (GET JSON state / POST queue), `email_block`, `email_release`, and `scan_prefill`; the message-header button, status line, polling. The tray side lives in `quote-drawer.js` (`loadScanPrefill` / `applyScanPrefill`). |
+| `views/email_scan.py`, `quote/static/quote/js/email-scan.js` | `scan_email` (GET JSON state / POST queue), `email_block`, `email_release`, and `scan_prefill`; the message-header button, status line, polling. The tray side lives in `quote-drawer.js` (`loadScanPrefill` / `applyScanPrefill`). |
 | `models/outcomes.py` | `BidOutcome` — OneToOne on `QuoteBid`, nullable FK to `dibbs.DibbsAward`, derived deltas, frozen bid snapshot. |
 | `services/matching.py` | `seed_solicitation_states`, `match_solicitations`, `process_import_batch`, `add_manual_match` (+ capability learning and sibling re-match), `remove_manual_match`, `rematch_open_solicitations`. Also `preview_matches` (dry run: what would these capability pairs link?) and `prune_derived_matches` (drop NSN/FSC links no capability supports any more). `_index_lines` / `_wanted_matches` are shared by the real run and the dry run, so a preview can never disagree with the commit. |
 | `services/capabilities.py` | Everything a rep can do to capability lists: `find_items` (NSN/FSC extraction), `read_text` / `read_upload` (paste, CSV, TXT, XLSX -> `Table`), `SupplierResolver` (CAGE / name / alias -> supplier), `detect_mapping`, `build_plan` (dry run, never writes), `plan_to_preview`, `commit_plan`, `remove_capabilities`, `undo_import`, `capability_overview`, `export_rows`. |
 | `services/access.py` | `user_can_use_quote(user)`: mirrors the middleware's `quote` AppPermission rule for pages outside `/quote/` that embed Quotes features (supplier detail / dashboard). |
 | `views/capabilities.py` | Capabilities page, per-supplier editor fragment, import page, preview / commit / undo / remove JSON endpoints, CSV export. |
-| `static/quote/js/capabilities.js` | One script for the whole feature: importer, editor, drawer, supplier typeahead. Loaded by the Capabilities pages, the solicitation workspace and the supplier detail page. |
+| `quote/static/quote/js/capabilities.js` | One script for the whole feature: importer, editor, drawer, supplier typeahead. Loaded by the Capabilities pages, the solicitation workspace and the supplier detail page. |
 | `templates/quote/capabilities/` | `index.html` (page), `import.html` (page), `_editor.html` (fragment: one supplier's lists), `_importer.html` (paste / drop / review widget shared by the editor and the import page). |
 | `services/queue.py` | Queue dataset (`build_queue_rows`), `status_counts`, `queue_delta` (poll), `latest_unit_costs`. |
 | `services/cost.py` | Decimal landed cost + markup-on-cost pricing (`build`, `price_from_markup`, `markup_from_price`). |
@@ -69,9 +69,9 @@ Functional spec and the two approved UI mockups live in `quote/docs/`:
 | `services/quote_review.py` | The Quotes page's queries and actions: `waiting_groups`, `logged_cards`, `solicitation_suppliers`, `close_rfqs` / `reopen_rfqs`. |
 | `services/drawer.py` | `drawer_payload` (the tray's JSON: lines + NSN dimensions, the supplier's cards, uncovered lines, packhouse data) and `solicitation_group`; shared by the mailbox and the Quotes page. |
 | `views/quotes.py`, `views/quote_save.py` | The Quotes page, tray fragment, save, close-out, remove; `quote_save.save_response` turns a tray POST into a save / update (mailbox and Quotes page share it). |
-| `static/quote/js/quote-drawer.js`, `quotes-page.js` | The Log quote tray script (`QuoteDrawer.init`, used by both pages) and the Quotes page script. Markup: `templates/quote/mailbox/_tray.html` (include) and `templates/quote/quotes/`. |
-| `static/quote/js/attachment-viewer.js` | Split-screen attachment viewer (panel beside the message body, resizable divider, tabs per file, remembers width / open). Served by `views/mailbox.attachment_view`. |
-| `views/packhouse.py`, `static/quote/js/packhouse.js` | Preview / send / record-reply endpoints; the drawer's packhouse panel and the message-pane reply banner. |
+| `quote/static/quote/js/quote-drawer.js`, `quotes-page.js` | The Log quote tray script (`QuoteDrawer.init`, used by both pages) and the Quotes page script. Markup: `templates/quote/mailbox/_tray.html` (include) and `templates/quote/quotes/`. |
+| `quote/static/quote/js/attachment-viewer.js` | Split-screen attachment viewer (panel beside the message body, resizable divider, tabs per file, remembers width / open). Served by `views/mailbox.attachment_view`. |
+| `views/packhouse.py`, `quote/static/quote/js/packhouse.js` | Preview / send / record-reply endpoints; the drawer's packhouse panel and the message-pane reply banner. |
 | `views/mailbox.py` | Phase 2 mailbox + drawer endpoints. |
 | `services/bids.py` | Phase 3: bid defaults, `preflight`, `bq_row` / `render_bq` writer, `export_bids`, `reexport`, `reopen_bid`, `select_quote`. |
 | `views/bids.py` | Bid Board, compare drawer, builder, export. |
@@ -80,7 +80,7 @@ Functional spec and the two approved UI mockups live in `quote/docs/`:
 | `services/walk.py` | `claim_next` — next-available navigation for work-the-list mode. Accepts a set of statuses. |
 | `services/cage_names.py` | Read-only CAGE → name resolver: SAM cache, supplier directory, our CAGEs. Never calls SAM. |
 | `views/cages.py` | `cage_names` — cache-only JSON for the workspace refresh. |
-| `static/quote/js/cage-names.js` | Refreshes unnamed CAGE cells when the workspace tab regains focus. |
+| `quote/static/quote/js/cage-names.js` | Refreshes unnamed CAGE cells when the workspace tab regains focus. |
 | `models/flis.py` | `QuoteFlisLoad` (`quote_flis_load`, one audit row per `load_flis` run; RUNNING / CURRENT / SUPERSEDED / FAILED, at most one CURRENT by a filtered unique index), `QuoteFlisPart` (`quote_flis_part`), `QuoteFlisCage` (`quote_flis_cage`): the trimmed monthly DLA FLIS snapshot. |
 | `models/leads.py` | `QuoteSupplierLead` (`quote_supplier_lead`), `QuoteLeadContact` (`quote_lead_contact`, soft-removed), `QuoteLeadActivity` (`quote_lead_activity`, append-only), `QuoteCageExclusion` (`quote_cage_exclusion`, soft-deactivated). |
 | `services/flis_codes.py` | CAGE status / RNCC / RNVC labels and the filter sets (inactive statuses, qualifying RNCC + RNVC). |
@@ -88,7 +88,7 @@ Functional spec and the two approved UI mockups live in `quote/docs/`:
 | `services/nsn_sources.py` | Read-only: `build_sources(nsn)` (one row per CAGE, tiers, visibility, same-company hint) and `build_summary(nsn)`. |
 | `services/leads.py` | The only writer of lead and exclusion tables: `get_or_draft`, `save_lead`, `save_contact`, `remove_contact`, `add_activity`, `hide_cage`, `restore_cage`; plus `drawer_data`, `list_leads`, `supplier_create_url`. |
 | `views/nsn_sources.py`, `views/leads.py` | NSN Sources shell / panels / hide / hidden list / restore; Leads page and the lead drawer + its JSON writes. |
-| `static/quote/js/nsn-sources.js` | The one script for both pages: panel loading (60 s abort, Retry, redirect guard), hidden-row toggles, Hide modal, the lead drawer. Templates: `templates/quote/nsn_sources.html`, `nsn_sources/`, `leads/`. |
+| `quote/static/quote/js/nsn-sources.js` | The one script for both pages: panel loading (60 s abort, Retry, redirect guard), hidden-row toggles, Hide modal, the lead drawer. Templates: `templates/quote/nsn_sources.html`, `nsn_sources/`, `leads/`. |
 | `services/rfq.py` | `queue_rfqs`, `resolve_recipients`, `compose_message`, `pending_groups`, `send_supplier_rfqs`. Sends through `services/outbound.py`. |
 | `services/archival.py` + `tasks/archive_stale_solicitations.py` | 7-day / past-due archival (daily `ScheduledTask`, seeded by `0005`). |
 | `views/solicitations.py`, `views/rfq.py` | Phase 1 screens (orchestration only). |
@@ -326,7 +326,7 @@ modal). They are now first-class, reachable from both directions:
      **Duplicate**.
    * **＋ Enter a quote**: pick a solicitation (same search as the mailbox link picker), then who quoted:
      the suppliers we sent an RFQ to (with Waiting / Has a quote / Closed out) or any other supplier.
-   * The tray here is the *same tray* as the mailbox's (`static/quote/js/quote-drawer.js`,
+   * The tray here is the *same tray* as the mailbox's (`quote/static/quote/js/quote-drawer.js`,
      `templates/quote/mailbox/_tray.html`) with `manual=True`: a **Received via** (phone, fax, email,
      website, other), **Date received** (not in the future) and **Spoke with / reference #** block, saved as
      `source_channel` / `received_on` / `contact_name` with no `source_email`. Saved through
@@ -441,9 +441,9 @@ Winner names come from our CAGEs, the supplier directory, then cached SAM names
 precedence); reconciliation never calls the SAM API.
 
 **Settings and RFQ Test Mode (built) — `/quote/settings/`, superusers only:**
-1. The page has three cards. **Email scanning** is a disabled switch ("Not built yet");
-   `email_scan_enabled` is registered with `available=False` and the server refuses to change it.
-   This is not the mailbox Scan quote button, which stays behind `QUOTE_EMAIL_SCAN_ENABLED`.
+1. The page has four cards: **Email scanning**, **Blocked senders**, **RFQs** and **System status**.
+   `email_scan_enabled` is an editable switch (default off); turning it on needs the confirmation tick
+   and stamps `email_scan_enabled_at`. This is not the mailbox Scan quote button.
 2. **RFQs** is Test Mode plus one test recipient. Saved all-or-nothing. Test Mode cannot be
    saved on unless the recipient is one valid address that matches no supplier email
    (`business_email`, `primary_email`, `rfq_email`) and no `Contact.email`.
@@ -557,8 +557,9 @@ simulation. **Nothing is sent and no `QuoteRFQ` row is created.**
 
 ## 8–10. Admin, Forms, Services
 - `admin.py` registers nothing yet.
-- Business logic belongs in `quote/services/`. Planned: a single Decimal-only
-  cost-buildup service and the BQ writer.
+- Business logic belongs in `quote/services/`. Built: `cost.py` is the single Decimal-only
+  cost-buildup service (`build`, `price_from_markup`, `markup_from_price`), and `bids.py` is the
+  BQ writer (`render_bq`, `BID_COLUMNS`, `CAGE_COLUMNS`).
 - **BQ writer reference:** the retired `sales/services/bq_export.py` (git history,
   commit `c92e273`) overlaid bid fields onto `SolicitationLine.bq_raw_columns`
   (1-based cols): 6 quoter CAGE, 7 quote-for CAGE, 13 SB rep, 21 affirmative
@@ -693,7 +694,7 @@ One server-rendered page for sales reps to research any CAGE: STATZ supplier mat
 and four cards in this order: SAM.gov Entity, Open Solicitations (`sols`), Award History,
 Approved Sources. Each has `data-panel-url`; the status badge is `data-panel-inline` and uses a
 small spinner / "status unavailable" retry instead of the alert block.
-`static/quote/js/supplier_research.js` fetches all five in
+`quote/static/quote/js/supplier_research.js` fetches all five in
 parallel (60 s abort, per-panel Retry, no injection when `response.redirected` or not `ok`).
 Fragments live in `templates/quote/research/_panel_<panel>.html`; each logs
 `supplier_research panel=… cage=… ms=…`. Awards and Approved Sources show 25 rows, rest behind
@@ -749,6 +750,10 @@ Access matches the rest of Quotes: `@login_required` plus middleware `AppPermiss
 - `import_completed` receiver (synchronous, inside the import request / WebJob).
 - `archive_stale_solicitations` (daily, run_order 9) — `quote/tasks/`, seeded by `0005`.
 - `reconcile_bid_outcomes` (hourly, run_order 10) — seeded by `0007`.
+- `process_quote_email_pipeline` (every 5 min, run_order 12) — `quote/tasks/`, seeded by
+  `0015`; runs the automatic pipeline in `services/email_pipeline.py` (sync →
+  maintenance → triage → extraction, bounded by `RUN_BUDGET_SECONDS`). Off means
+  `run_manual_only`.
 - Mailbox sync is on demand (**Check for new mail**); no poller.
 - `run_quote_agent` (every 5 min, run_order 13) — seeded by `0019`; inbox job behind `agent_enabled`, RFQ job
   behind `agent_rfq_enabled`, each a no-op while off. See §6
@@ -847,6 +852,11 @@ Run `python manage.py test quote dibbs`.
 - `0012_email_scan` — `QuoteEmailScan` (`quote_email_scan`). Additive only.
 - `0013_settings_and_test_mode` — `QuoteSetting`, `QuoteSettingChange`, `QuoteTestSend`. Additive
   only; no seed. A missing settings row means the registry default.
+- `0014_email_pipeline` — `QuoteEmailScan` gains `trigger`, `attempts`, `started_at`,
+  `finished_at` and the queued/running statuses; adds `QuoteSenderBlock` and
+  `QuoteEmailTriage` (+ one unique `block_type`/`value`). Additive only.
+- `0015_seed_email_pipeline_task` — `ScheduledTask` row for `process_quote_email_pipeline`
+  (every 5 min, run_order 12).
 - `0016_nsn_sources_and_leads` — `QuoteFlisLoad` (+ filtered unique "one CURRENT"), `QuoteFlisPart`,
   `QuoteFlisCage`, `QuoteCageExclusion`, `QuoteSupplierLead`, `QuoteLeadContact`, `QuoteLeadActivity`. Additive only.
 - `0017_seed_cage_exclusions` — seeds `80205`, `0U583` (standards bodies), `19200`, `98752` (government
@@ -855,6 +865,8 @@ Run `python manage.py test quote dibbs`.
 - `0019_seed_quote_agent_task` — `ScheduledTask` row for `run_quote_agent` (does nothing until switched on).
 - `0020_quote_agent_rfq` — `QuoteAgentRfqPlan`, `QuoteAgentBaseline`, `QuoteAgentRun.job` choice `rfq`. Additive.
 - `0021_agent_rfq_plan_set_aside` — `QuoteAgentRfqPlan.set_aside` (indexed), backfilled from each plan's payload.
+- `0022_agent_proposal_packhouse_status` — adds the `packhouse` choice to
+  `QuoteAgentProposal.status`; choices only, no column change.
 - `products/migrations/0005` added the NSN dimension provenance fields.
 
 ## 17. Known Gaps
@@ -909,7 +921,7 @@ Run `python manage.py test quote dibbs`.
    from serving only bytes that sniff as PDF / raster image, `nosniff`, and a no-load CSP.
 17. The drawer's Min order qty is recorded but does not change the price. A supplier MOQ above the
    SOL quantity (or a price break) is still for the rep to fold into the unit cost by hand.
-18. The tray form is one hand-written script, `static/quote/js/quote-drawer.js` (shared by the mailbox and
+18. The tray form is one hand-written script, `quote/static/quote/js/quote-drawer.js` (shared by the mailbox and
    the Quotes page). A new tray field must be added to `TEXT_FIELDS` (or `snapshot()` / `applyDraft()` /
    `resetForm()` / `applyCard()`) or it will leak between SOLs again.
 19. An edit cannot change which lines a quote covers (a Combined quote stays all-lines, a Split quote

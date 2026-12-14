@@ -30,8 +30,8 @@ Anti-cheat is layered deterrence, not prevention:
 **Phase 1 status: complete** (foundation + difficulty/scoring correction,
 missing service module, salt isolation, unique seed, director ramp).
 
-**Phase 2 outstanding:** replay-guard wiring in `views_marauder.py`,
-`IntegrityError` → 409, rate limiting on `run_start`.
+**Phase 2 status: complete** (replay-guard wiring in `views_marauder.py`,
+`IntegrityError` → 409, rate limiting on `run_start`).
 
 ---
 

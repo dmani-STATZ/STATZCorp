@@ -1,5 +1,5 @@
 # AGENTS_inventory.md — inventory
-> **Cross-app work?** Read `PROJECT_CONTEXT.md` first — it maps every app's ownership, shared infrastructure, and cross-boundary change rules for all 13 apps.
+> **Cross-app work?** Read `PROJECT_CONTEXT.md` first — it maps every app's ownership, shared infrastructure, and cross-boundary change rules for all 17 apps.
 
 Read `inventory/CONTEXT_inventory.md` first. This file does not repeat that content; it defines safe-edit rules grounded in the actual code.
 

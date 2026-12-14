@@ -23,7 +23,7 @@
 - Render Shrink PDF and rasterize one uploaded PDF to a smaller black-and-white file (`pdf_shrink`, `pdf_shrink_save`). Nothing is stored. If the output is not smaller than the input, the endpoint refuses with HTTP 422.
 
 ## 4. Key Files and What They Do
-- `apps.py`: declares `ToolsConfig`; used on `INSTALLED_APPS` (see `STATZWeb/settings.py` line 85) so Django recognizes the module.
+- `apps.py`: declares `ToolsConfig`; used on `INSTALLED_APPS` (see `STATZWeb/settings.py` line 108) so Django recognizes the module.
 - `urls.py`: exposes `tools:index`, `tools:merge_pdfs`, `tools:delete_pages`, `tools:split_pdf`, `tools:pdf_fill`, `tools:pdf_fill_save`, `tools:pdf_shrink`, and `tools:pdf_shrink_save`; all endpoints live at `/tools/` after the project-level include.
 - `views.py`: contains the UI view plus three POST-only helpers that call `pypdf` (see `requirements.txt`), enforce `MAX_FILES`/`MAX_FILE_SIZE_BYTES`/`MAX_TOTAL_SIZE_BYTES`, decrypt encrypted files, parse range strings via `_parse_page_ranges`, build `PdfWriter` output, and emit `HttpResponse` downloads or `JsonResponse` errors. Also contains Fill PDF (`pdf_fill`, `pdf_fill_save`, `_validate_fill_items`, `_stamp_text_items`) and Shrink PDF (`pdf_shrink`, `pdf_shrink_save`, `_shrink_pdf`). There is no `services/` module for PDF stamping or shrinking.
 - `templates/tools/pdf_merger.html`: server-rendered page with drag-and-drop file input, file list with reorder/delete controls, preview iframe, range input, action buttons, status banner, links to Fill PDF and Shrink PDF, and the inline script that talks to the view endpoints.
@@ -149,8 +149,6 @@
 - **`tools/migrations/0001_initial.py`** creates **`ScanFilingLog`**; later migrations add optional **`idiq_contract`** FK (additive).
 
 ## 17. Known Gaps / Ambiguities
-- No automated tests exist, so you cannot rely on regression coverage when modifying parsing or upload logic.
-- The app provides no navigation link in the repo; no other template references `tools:` so it is unclear how users reach `/tools/` outside manual discovery.
 - The template’s inline script is the only place managing UI state; splitting the logic into static files may be desirable but requires careful coordination because the view expects the exact endpoint names and CSRF handling currently embedded in the template.
 
 ## 18. Safe Modification Guidance for Future Developers / AI Agents
@@ -158,10 +156,10 @@
 - Any change to `tools:merge_pdfs`, `tools:delete_pages`, or `tools:split_pdf` must be reflected in the inline JavaScript fetch URLs (`mergeUrl`, `deleteUrl`, `splitUrl`) and in `tools/urls.py`.
 - Extend `_parse_page_ranges` with caution: both `delete_pages` and `split_pdf` rely on its exceptions to respond with `JsonResponse` errors; if you change its signature, update both callers and the template button enabling logic.
 - Since no forms or serializers exist, adding new inputs requires updating the template, view validation, CSRF handling, and the front-end status messages simultaneously.
-- There is no admin or persistent data, so refactors should focus on preserving the transient behavior (e.g., `PdfWriter` outputs, `ZipFile` naming conventions, response headers) when editing `views.py`.
+- The PDF tools have no admin or persistent data, so refactors should focus on preserving the transient behavior (e.g., `PdfWriter` outputs, `ZipFile` naming conventions, response headers) when editing `views.py`.
 
 ## 19. Quick Reference
-- Primary models: None (no Django models defined in `tools/models.py`).
+- Primary models: `ScanFilingLog` (append-only Scan Inbox filing audit; table `tools_scan_filing_log`). The PDF Merger, Fill PDF and Shrink PDF tools have no models.
 - Main URLs: `/tools/` → `pdf_merger`, `/tools/merge/` → `merge_pdfs`, `/tools/delete-pages/` → `delete_pages`, `/tools/split/` → `split_pdf`, `/tools/fill/` → `pdf_fill`, `/tools/fill/save/` → `pdf_fill_save`, `/tools/shrink/` → `pdf_shrink`, `/tools/shrink/save/` → `pdf_shrink_save`.
 - Key templates: `templates/tools/pdf_merger.html`, `templates/tools/pdf_fill.html`, `templates/tools/pdf_shrink.html` (inline JS).
 - Key dependencies: `pypdf` and `pypdfium2==5.13.0` from `requirements.txt`; Pillow (`pillow>=12.2.0`) for Shrink PDF page images; vendored `pdfjs-dist` 4.10.38 under `static/vendor/pdfjs/4.10.38/`.

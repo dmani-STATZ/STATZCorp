@@ -21,19 +21,19 @@ Defines how to safely modify the `products` app for AI coding agents and develop
 - `management/commands/backfill_nsn_normalized.py` — idempotent `nsn_normalized` recovery after raw SQL writes (blanks overflow rows)
 - `management/commands/list_unnormalized_nsns.py` — rerunnable audit of `nsn_code` values that normalize to >13 characters
 - DLA packaging and freight snapshots and the manual `load_flis_packaging` command
-- URL namespace `products` with portal routes plus shims: `nsn_create`, `nsn_edit`, `nsn_search` → `contracts/views`
+- URL namespace `products` with portal routes plus shims: `nsn_create`, `nsn_edit` → `contracts/views` (the NSN JSON search is `contracts:nsn_search`)
 - Admin registrations for both models
 - Portal templates: `observatory.html`, `nsn_detail.html`, `supplier_nsns.html`, `search_results.html`, plus `nsn_edit.html` (extend `contract_base.html` only — no header/footer overrides)
 - `products/templatetags/nsn_filters.py` — `|format_nsn` display filter for all portal NSN output
 - Local views: `ObservatoryView`, `portal_search`, `NsnDetailView`, `nsn_logistics_update`, `SupplierNsnView`
-- Unit tests: `products/tests/test_nsn_utils.py`, `products/tests/test_search.py`, `products/tests/test_nsn_normalized.py`, `products/tests/test_nsn_form.py`
+- Unit tests: `products/tests/test_nsn_utils.py`, `products/tests/test_search.py`, `products/tests/test_nsn_normalized.py`, `products/tests/test_nsn_form.py`, `products/tests/test_flis_packaging.py`
 
 **Does NOT own:**
 - NSN create/edit form rendering — lives in `contracts/views/nsn_views.py` (`NsnCreateView`, `NsnUpdateView`)
 - NSN search view logic — lives in `contracts/views/idiq_views.py` (`NsnSearchView`)
 - NSN form definition — lives in `contracts/forms.py` (`NsnForm`); portal logistics edits use `products/forms.py` (`NsnLogisticsForm`) — keep both in sync when packout fields change
 - NSN API endpoint for select widgets — lives in `contracts/views/api_views.py`
-- `dibbs.ApprovedSource` data — `products` reads this model from the NSN detail view (`get_approved_sources_data`) but does not own its schema, import logic, or admin. Any schema change to `ApprovedSource` (especially renaming `nsn`, `approved_cage`, `part_number`, `company_name`, or `import_batch`) is the sales app's responsibility, but it silently breaks the NSN detail page if the read site here is not updated in the same change.
+- `dibbs.ApprovedSource` data — `products` reads this model from the NSN detail view (`get_approved_sources_data`) but does not own its schema, import logic, or admin. Any schema change to `ApprovedSource` (especially renaming `nsn`, `approved_cage`, `part_number`, `company_name`, or `import_batch`) is the `dibbs` app's responsibility, but it silently breaks the NSN detail page if the read site here is not updated in the same change.
 
 This app started as **glue/domain infrastructure** but now also owns a real read-focused detail page and a small JSON packout endpoint. Treat `models.py`, `views.py`, `urls.py`, and `migrations/` as the blast radius for most change types.
 
@@ -50,14 +50,13 @@ This app started as **glue/domain infrastructure** but now also owns a real read
 - `contracts/views/api_views.py` — `get_select_options` response shape for NSN autocomplete
 - `contracts/models.py` — `Clin` and `IdiqContractDetails` have FKs to `Nsn`
 - `contracts/management/commands/refresh_nsn_view.py` — references table/column names
-- `contracts/utils/contracts_schema.py` — auto-generates column descriptions from `concrete_fields`; hand-curated relationships still reference `contracts_nsn` FKs by name
-- `reports/views.py` line 34 — includes `'contracts_nsn'` in a table list
+- `contracts/utils/contracts_schema.py` — builds the reports AI schema snapshot from every table whose name starts with `contracts_`, `suppliers_` or `products_`, so `contracts_nsn` is picked up by prefix, not by name
 - `SQL/migrate_data.sql` — raw SQL inserts/reseeds against `contracts_nsn` by column name (the column list now includes the packout columns)
-- `contracts/migrations/0001_initial.py` and `.bak` — raw SQL views reference `contracts_nsn` columns
-- `processing/views/processing_views.py` and `processing/views/matching_views.py` — both import and query `Nsn`
+- `products/migrations/0001_initial.py` — sets the table name directly (`db_table = 'contracts_nsn'`); there is no `.bak` copy of it in the repo
+- `intake/matchers.py` — imports and queries `Nsn` for NSN matching
 
 ### Before changing `urls.py`
-- Search the entire repo for `products:nsn_edit` and `products:nsn_search` (currently no template references found, but verify before renaming)
+- Search the entire repo for `products:nsn_edit` and `contracts:nsn_search` (currently no template references found, but verify before renaming)
 - The two URL names are shims; renaming them breaks any `reverse()` call or `{% url %}` tag using those names
 
 ### Before changing `templates/products/nsn_edit.html`
@@ -105,8 +104,7 @@ This app started as **glue/domain infrastructure** but now also owns a real read
 | App | What it imports/uses |
 |---|---|
 | `contracts` | `Nsn` in `models.py`, `forms.py`, `nsn_views.py`, `idiq_views.py`, `api_views.py`, management command, schema util, and multiple templates |
-| `processing` | `Nsn` in `processing_views.py` and `matching_views.py` — used in CLIN matching logic |
-| `reports` | References `'contracts_nsn'` table name directly in `views.py` |
+| `reports` | No hard-coded `contracts_nsn` reference; the table name appears nowhere in `reports/` |
 
 ### This app depends on (cross-cutting, beyond the rows above):
 - `contracts.models.Clin` and `contracts.models.IdiqContractDetails` — lazy-imported inside `NsnDetailView.get_context_data` (not at module top-level) to avoid the circular `products → contracts → products` import chain. Any future view that needs `contracts` models must follow the same lazy-import pattern.
@@ -147,7 +145,7 @@ This app started as **glue/domain infrastructure** but now also owns a real read
 
 - **`AuditModel.modified_on` uses `auto_now=True` on the field and also sets it manually in `save()`.** This double-setting is redundant but harmless. Do not remove the `save()` override — it also handles `created_on`.
 
-- The sole migration is `products/migrations/0001_initial.py` and uses `SeparateDatabaseAndState`. Do not alter the state operations without understanding why — the table already existed in the database when this was written.
+- The base migration is `products/migrations/0001_initial.py` and uses `SeparateDatabaseAndState`; five later migrations add packout fields, `nsn_normalized` and its backfill, dimension source notes, and FLIS packaging. Do not alter the state operations without understanding why — the table already existed in the database when this was written.
 
 - When adding new fields, always check whether `contracts/forms.py` `NsnForm` needs a matching addition and whether `nsn_edit.html` needs a new section.
 
@@ -156,7 +154,7 @@ This app started as **glue/domain infrastructure** but now also owns a real read
 ## 9. View / URL / Template Change Rules
 
 - `products/views.py` owns portal views. NSN edit/search JSON still lives in `contracts/views`. Lazy-import `contracts.models` inside methods only.
-- Portal URL names: `products:observatory`, `products:portal_search`, `products:nsn_detail`, `products:nsn_logistics_update`, `products:supplier_nsns`, plus shims `products:nsn_create`, `products:nsn_edit`, `products:nsn_search`.
+- Portal URL names: `products:observatory`, `products:portal_search`, `products:nsn_detail`, `products:nsn_logistics_update`, `products:supplier_nsns`, plus shims `products:nsn_create`, `products:nsn_edit`. The NSN JSON search is `contracts:nsn_search`.
 - `templates/products/nsn_edit.html` depends on:
   - `contracts/contract_base.html` (extends)
   - `contracts/includes/simple_field.html` (include — used for every form field)
@@ -164,7 +162,7 @@ This app started as **glue/domain infrastructure** but now also owns a real read
 - `templates/products/nsn_detail.html` depends on:
   - `contracts/contract_base.html` (extends)
   - All `.nsn-detail-*` component classes in `static/css/app-core.css` and `--font-mono` in `static/css/theme-vars.css`
-  - The context keys supplied by `NsnDetailView.get_context_data` (`nsn`, `supplier_capabilities`, `referencing_clins`, `referencing_idiq_details`, `has_packout_data`)
+  - The context keys supplied by `NsnDetailView.get_context_data` (`formatted_nsn`, `fsc`, `niin`, `duplicate_count`, `flis`, `logistics_form`, `price_series`, `procurement_history`, `procurement_history_all`, `approved_sources`, `our_activity`, `contracts_panel`, `demand_history`, `demand_history_all`)
   - Reverse URLs: `products:nsn_edit`, `products:nsn_logistics_update`, `products:supplier_nsns`, `products:observatory`, `contracts:clin_detail`, `contracts:contract_management`, `contracts:idiq_contract_detail`
 - If a new NSN edit-style template is needed, follow `nsn_edit.html`: extend `contracts/contract_base.html` and use `simple_field.html`. If a new NSN read/scan template is needed, follow `nsn_detail.html`: extend the same base, but use the `.nsn-detail-*` prefix convention for new component classes and rely on Bootstrap CSS variables for colors so dark mode works without extra rules.
 
@@ -219,7 +217,7 @@ The "in our system" / "not in DB" indicators on the approved-sources panel are r
 
 ## 10. Forms / Serializers / Input Validation Rules
 
-- No forms are defined in `products`. All input handling for `Nsn` lives in `contracts/forms.py` (`NsnForm`).
+- `products/forms.py` defines only `NsnLogisticsForm` (the NSN dossier logistics panel). `Nsn` identity input lives in `contracts/forms.py` (`NsnForm`).
 - Do not add form logic here — it would create a split between where the form is defined and where it is used, complicating future changes.
 - If `NsnForm` validation needs to change, edit `contracts/forms.py` and update `templates/products/nsn_edit.html` and `contracts/views/nsn_views.py` together. `NsnForm.clean_nsn_code()` dedupes new records (and `nsn_code` changes) against `nsn_normalized`. It must **not** fire when editing other fields on an already-duplicate legacy row.
 
@@ -249,7 +247,7 @@ nsn_normalized = UPPER(REPLACE(REPLACE(source.nsn_code, '-', ''), ' ', ''))
 
 Also update `SQL/migrate_data.sql` column lists when adding new `contracts_nsn` columns.
 
-Note: `contracts/management/commands/refresh_nsn_view.py` touches `contracts_nsn` — inspect before schema changes.
+Note: `contracts/management/commands/refresh_nsn_view.py` reads the `nsn_view` database view (its SQL is not in this repo) — inspect it before schema changes.
 
 - **`Write a Release Note`** If your change is user-facing or significant, create a release note in the `release_notes/` directory following the strict frontmatter rules in Section 16.
 ---
@@ -262,7 +260,7 @@ Note: `contracts/management/commands/refresh_nsn_view.py` touches `contracts_nsn
 
 ## 12. Testing and Verification Expectations
 
-`products/tests.py` is empty (placeholder only). There are no dedicated tests for this app.
+Automated tests live in `products/tests/`: `test_nsn_utils.py`, `test_search.py`, `test_nsn_normalized.py`, `test_nsn_form.py`, `test_flis_packaging.py`.
 
 After editing, verify manually:
 1. **Admin:** open `/admin/products/nsn/` — confirm list display, search, and edit form load without errors.
@@ -271,21 +269,21 @@ After editing, verify manually:
 3. **NSN search:** call `/contracts/nsn/search/?q=<3chars>` — confirm JSON response returns `id`/`text` pairs.
 4. **CLIN form autocomplete:** open a CLIN form in `contracts` and verify the NSN select widget populates.
 5. **IDIQ detail page:** confirm NSN display on an IDIQ contract detail page is intact.
-6. **Processing:** if `Nsn` fields were changed, verify `processing` matching views still filter correctly.
-7. **Reports:** if the `contracts_nsn` table name or column set changed, verify `reports/views.py` still works.
+6. **Intake matching:** if `Nsn` fields were changed, verify NSN matching in `intake/matchers.py` still works.
+7. **Reports:** no hard-coded `contracts_nsn` reference exists; re-run any saved NSN report if the column set changed.
 8. Run the `contracts` test suite — it provides the only automated coverage for NSN behavior.
 
 ---
 
 ## 13. Known Footguns
 
-- **`contracts_nsn` table name is referenced in raw SQL in four places** (`contracts_schema.py`, migration `.bak`, `reports/views.py`, `SQL/migrate_data.sql`). A model rename or `db_table` change without updating all of these will silently break reports and schema descriptions.
+- **`contracts_nsn` table name is referenced outside `products/models.py` in five places**: `products/migrations/0001_initial.py`, `SQL/migrate_data.sql`, `products/management/commands/backfill_nsn_normalized.py`, `quote/management/commands/seed_quote_demo.py` and its test `quote/tests/test_seed_quote_demo.py`. A model rename or `db_table` change without updating all of these will silently break the SQL seed script, the backfill and the quote demo data.
 
 - **`Nsn` fields appear in `SQL/migrate_data.sql` INSERT column lists.** Adding a NOT NULL field without a default will break the SQL migration script even if Django migrations succeed.
 
 - **`AuditModel.modified_on` is set both by `auto_now=True` and by `save()`.** The `save()` call is redundant for this field but guards `created_on`. If someone refactors to remove the `save()` override, `created_on` will stop being set correctly on first save.
 
-- **`processing` app imports `Nsn` for matching logic.** Field renames on `Nsn` will silently break matching if `processing` views are not updated in the same change.
+- **`intake/matchers.py` imports `Nsn` for matching logic.** Field renames on `Nsn` will silently break matching if the matcher is not updated in the same change.
 
 - **`NsnSearchView` is in `contracts/views/idiq_views.py`** (not `nsn_views.py`). The name is counterintuitive — search here if NSN search behaviour needs changing.
 
@@ -316,7 +314,7 @@ After editing, verify manually:
 1. Read `products/CONTEXT_products.md` and this file.
 2. Read `products/models.py` to confirm current field names.
 3. For any field change: search repo-wide for the field name before touching anything.
-4. For URL changes: search repo-wide for the URL name (`products:nsn_edit`, `products:nsn_search`).
+4. For URL changes: search repo-wide for the URL name (`products:nsn_edit`, `contracts:nsn_search`).
 5. Make the minimal change in `products/models.py`.
 6. Generate and review the migration — confirm `SeparateDatabaseAndState` pattern is preserved if appropriate.
 7. Update coupled files in `contracts/` (forms, views, templates, schema util) in the same change.
@@ -333,7 +331,7 @@ After editing, verify manually:
 |---|---|
 | Primary files | `products/models.py`, `products/migrations/0001_initial.py`, `products/urls.py` |
 | Main coupled areas | `contracts/forms.py`, `contracts/views/nsn_views.py`, `contracts/views/idiq_views.py`, `contracts/views/api_views.py`, `contracts/utils/contracts_schema.py`, `templates/products/nsn_edit.html` |
-| Cross-app dependents | `contracts` (heavy), `processing` (Nsn import), `reports` (table name), `SQL/migrate_data.sql` (column-level raw SQL) |
+| Cross-app dependents | `contracts` (heavy), `intake` (Nsn import), `reports` (table name), `SQL/migrate_data.sql` (column-level raw SQL) |
 | Security-sensitive | `NsnUpdateView` login decorator, `NsnSearchView` login + query-length guard, `AuditModel` audit trail |
 | Riskiest edits | Renaming any `Nsn` field, changing `db_table` values, adding NOT NULL fields without defaults, removing `AuditModel.save()` |
 | App character | NSN domain + NSN Portal (Observatory, Dossier, Supplier view). Legacy NSN edit/widget search still in `contracts/views`. |

@@ -53,13 +53,13 @@ The **Copy Category** control in the Contacts section header (`supplier_detail.h
 
 `SupplierDocument` extends `AuditModel` to store uploaded files (upload path `supplier-docs/`), document `doc_type` (CERT/CLASS/GENERAL), optional links to the associated certification/classification, and a `description`; `SupplierDetailView` selects the latest 25 docs and matches them to certifications/classifications.
 
-`OpenRouterModelSetting` keeps the shared AI model metadata (`key`, `model_name`, `needs_update`, timestamps, `updated_by`). `openrouter_config.get_default()` always returns the `key="default"` row, `get_model_for_request` chooses stored vs. fallback vs. hard-coded default (`mistralai/mistral-small:free`), and `save_openrouter_model_config` tracks who made the change.
+`OpenRouterModelSetting` keeps the shared AI model metadata (`key`, `model_name`, `needs_update`, timestamps, `updated_by`). `openrouter_config.get_default()` always returns the `key="default"` row, `get_model_for_request` chooses stored vs. fallback vs. hard-coded default (`DEFAULT_MODEL = CLAUDE_HAIKU_MODEL`), and `save_openrouter_model_config` tracks who made the change.
 
 ## 6. Request / User Flow
 1. **Dashboard (`/suppliers/` & `/suppliers/dashboard/`)** – `DashboardView` collects supplier/contract counts, top suppliers by contract count/value, type counts, and recently active suppliers (via `Contract`/`Clin`) while the template issues AJAX queries against `supplier_search_api` for the live search box.
 2. **Supplier detail (`/suppliers/<pk>/detail/`)** – `SupplierDetailView` populates contacts, aliases (`context['aliases']` materialized with `list(...)`), documents, certifications/classifications, contract aggregates, and compliance flags. The template renders status toggles, a document list, and contract/company summaries; it also renders the `supplier_enrich.html` link/button once the user navigates to enrichment. **`name`, `supplier_type`, `prime`, and `is_packhouse` are inline-editable on the detail page via the transactions modal** (click-to-edit spans that POST through `transactions` and refresh in place). Contacts can be added, edited, and deleted inline via a modal in the Contacts section (POST to `contracts:supplier_save_contact` / `contracts:supplier_delete_contact`) without leaving the page. Aliases (AKA/DBA/legacy names) can be added and deleted inline via a modal in the Also Known As section (POST to `contracts:supplier_save_alias` / `contracts:supplier_delete_alias`); success reloads the page the same way contacts do. New addresses can be created and assigned to billing, shipping, and physical slots inline via the Add New Address modal (POST to `contracts:supplier_update_address`), including assigning one new row to multiple slots in a single save flow.
 3. **AI enrichment (`/suppliers/<pk>/enrich/run/`, `/suppliers/<pk>/enrich/`, `/suppliers/<pk>/apply-enrichment/`)** – `SupplierEnrichPageView` builds the snapshot/context (including `global_ai_model_info`), `SupplierEnrichView` fetches the supplier website (`fetch_website_html`), calls OpenRouter (`call_openrouter_for_supplier`), sanitizes/normalizes the JSON, and returns suggestions; `SupplierApplyEnrichmentView` accepts JSON (allowed fields plus address types) and persists only the safe fields while flagging `last_enriched_at` and `modified_by`.
-4. **Global AI model config (`/suppliers/ai-model/config/`)** – `GlobalAIModelConfigView` exposes the stored model/fallback info via GET and lets superusers set `model_name` or `needs_update` via POST. The enrichment page wires this endpoint into its inline JS.
+4. **Global AI model config (`/suppliers/ai-model/config/`)** – `GlobalAIModelConfigView` exposes the stored model/fallback info via GET and lets superusers set `model` or `needs_update` via POST. The enrichment page wires this endpoint into its inline JS.
 5. **List/create/edit/search (via `contracts.views.supplier_views`)** – `contracts` exposes `SupplierListView`, `SupplierSearchView`, `SupplierCreateView` (`suppliers/supplier_form.html`), and `SupplierUpdateView` (`suppliers/supplier_edit.html`) plus quick update/toggle/certification/classification management endpoints; these views import `suppliers.models` and reuse the templates/static assets defined here.
    **Create-page prefill:** `/suppliers/create/?name=&cage_code=&website_url=&business_phone=&business_email=` prefills those five inputs (GET only, stripped, capped at the form field length; other parameters ignored). The Quotes **Leads** drawer links here (**Add to directory**) so a rep can promote a lead by hand; nothing is copied automatically and lead contacts are not carried over (the rep re-enters them and marks RFQ recipients Sales).
 6. **Helper endpoints** – `supplier_search_api` returns the top 15 matches for dashboard search/autocomplete; `SuppliersInfoByType` serves `/suppliers/info/<type_slug>/` with a paginated list filtered by `supplier_type.description`.
@@ -103,7 +103,7 @@ The **Copy Category** control in the Contacts section header (`supplier_detail.h
 - This app does not define its own Django `forms.py`; `contracts.forms.SupplierForm` powers the create/edit forms rendered by the `suppliers` templates. The `prime` field is rendered as a `ModelChoiceField` over `SalesClass` (ordered by `sales_team`) with a `clean_prime` override that saves the selected instance's integer `id` back to `Supplier.prime`. No FK exists at the schema level.
 - `SupplierApplyEnrichmentView` expects JSON payloads with `field`/`value`, restricts updates to a hard-coded list (`logo_url`, `primary_phone`, etc.), and treats the special `"address"` field by creating a new `contracts.Address` then wiring it to the selected shipping/billing/physical slots.
 - `SupplierEnrichView` normalizes `manual_only` query params and only calls OpenRouter when an API key is configured; errors (invalid JSON, HTTP failures) become `JsonResponse` errors with appropriate HTTP codes.
-- `global_ai_model_config` POST validates that either `model_name` or `needs_update` is supplied and rejects non-superusers with HTTP 403; the GET response drives the enrichment UI’s status block.
+- `global_ai_model_config` POST validates that either `model` or `needs_update` is supplied and rejects non-superusers with HTTP 403; the GET response drives the enrichment UI’s status block.
 - `supplier_search_api` reads `q` and filters `name`, `aliases__name`, `cage_code`, or `clin__contract__contract_number` (the correct ORM traversal — Supplier has no direct `contract` relation, only through `Clin`) with `.distinct()` to prevent duplicate rows when multiple CLINs or aliases match. The same alias OR is applied on `SupplierSearchView` (`name` and `q` params), `supplier_autocomplete`, `SupplierListView` name/`q` filters, and the IDIQ `SupplierSearchView` JSON picker.
 
 ## 10. Business Logic and Services
@@ -117,7 +117,7 @@ The **Copy Category** control in the Contacts section header (`supplier_detail.h
 - Depends on `contracts.models` (`Contract`, `Clin`, `Address`, `SpecialPaymentTerms`) for metrics, address creation, and the `SupplierForm` that drives the edit/create flows defined in `contracts.views.supplier_views`.
 - `contracts.views.supplier_views` defines the `SupplierListView`, `SupplierSearchView`, `SupplierCreateView`, `SupplierUpdateView`, and the certification/classification endpoints that import `suppliers.models` and reuse `suppliers/templates` plus `static/suppliers/js`.
 - `STATZWeb` provides the Django project scaffolding: `settings.py` registers the app, `urls.py` includes the namespace, and `STATZWeb.decorators.conditional_login_required` guards many `contracts` views that interact with this app’s data.
-- External dependencies: `requests` for HTTP GET to supplier websites, `core.anthropic_client.call_anthropic` for LLM calls, `beautifulsoup4` for the scraper, and environment settings (`ANTHROPIC_API_KEY`).
+- External dependencies: `requests` for HTTP GET to supplier websites, `core.anthropic_client.call_anthropic` for LLM calls, and environment settings (`ANTHROPIC_API_KEY`).
 - Auth cross-link: `AuditModel`/`Supplier`/`SupplierDocument` track `User` via `created_by`/`modified_by`, and `OpenRouterModelSetting.updated_by` records who toggles the shared AI model.
 
 ## 12. URL Surface / API Surface
@@ -140,10 +140,10 @@ The **Copy Category** control in the Contacts section header (`supplier_detail.h
 - OpenRouter secrets (API key, referer overrides, fallback model list) come from settings/environment, so keep them out of VCS and review the `requests` calls for sensitive headers.
 
 ## 14. Background Processing / Scheduled Work
-No Celery/RQ tasks, cron jobs, or scheduled imports live here—the AI enrichment is synchronous (views call OpenRouter directly), and the scraper in `utils.py` currently only runs when invoked manually (it prints logs per crawl but is not wired into a job queue).
+No Celery/RQ tasks, cron jobs, or scheduled imports live here—the AI enrichment is synchronous (views call `core.anthropic_client.call_anthropic` directly), and this app has no scraper module and no job queue.
 
 ## 15. Testing Coverage
-`tests.py` is still the auto-generated stub with no assertions, so this app has zero automated coverage; the `contracts` app owns most supplier flows and should ideally test the shared templates/static assets as well.
+Automated tests live in `suppliers/tests/` (`test_supplier_portal_api.py`, `test_portal_serializers.py`, `test_supplier_enrich.py`); the `contracts` app still owns most supplier flows and should ideally test the shared templates/static assets as well.
 
 ## 16. Migrations / Schema Notes
 - Core history: `0001_initial` (creates the `contracts_*` tables and wires FKs to `contracts.Address`, `SpecialPaymentTerms`, and `User`), `0002` (adds `logo_url`, `website_url`, `primary_email`, `primary_phone`, and `last_enriched_at` to `Supplier`), `0003` (creates `suppliers.OpenRouterModelSetting` with the `needs_update` flag), `0004` (adds `Supplier.rfq_email`, now deprecated), `0005` (added `SupplierContactGroup`, removed in `0011`), `0007` (added `Contact.is_primary`, removed in `0012`), `0009`–`0013` (contact categories schema, data migration, group teardown, Sales backfill from `rfq_email`), `0014` (cage unique + portal changelog; nulls extra rows that share a CAGE before creating the filtered unique index), `0015` (`SupplierAlias` / `contracts_supplieralias`).
@@ -151,7 +151,7 @@ No Celery/RQ tasks, cron jobs, or scheduled imports live here—the AI enrichmen
 - `AuditModel.save` enforces consistent timestamps, and `OpenRouterModelSetting` maintains a single `key="default"` record via `get_or_create`, so manual edits should respect that singleton pattern.
 
 ## 17. Known Gaps / Ambiguities
-- `tests.py` is empty and no app-level tests exist—coverage lives upstream in `contracts`.
+- Tests live in `suppliers/tests/` (portal API, portal serializers, enrichment); most supplier flow coverage still lives upstream in `contracts`.
 - `templates/suppliers/legacy_supplier_detail.html` is not referenced by any view/URL; confirm whether it is dead code before touching it.
 - The enrichment template relies on inline JS (lines 760–860) to POST both field updates and global model config updates; if the JS changes, mirror those updates in `static/suppliers/js` (currently only used for the edit page).
 - `SupplierApplyEnrichmentView` creates new `contracts.Address` rows for suggested addresses but does not dedupe; multiple enrichments could rapidly add nearly identical addresses unless upstream cleanup occurs elsewhere.
@@ -167,7 +167,7 @@ No Celery/RQ tasks, cron jobs, or scheduled imports live here—the AI enrichmen
 - Primary models: `Supplier`, `Contact`, `SupplierAlias`, `SupplierContactCategory`, `SupplierCertification`, `SupplierClassification`, `SupplierDocument`, `OpenRouterModelSetting`.
 - Main URLs: `/suppliers/` (dashboard), `/suppliers/<pk>/detail/`, `/suppliers/<pk>/enrich/` + `/apply-enrichment/`, `/suppliers/info/<type_slug>/`, `/suppliers/search/` & `/autocomplete/`, `/suppliers/ai-model/config/`.
 - Key templates: `templates/suppliers/dashboard.html`, `supplier_detail.html`, `supplier_enrich.html`, `supplier_edit.html`/`supplier_form.html`, `suppliers_by_type.html`.
-- Key dependencies: `contracts` app for models/forms/views, `STATZWeb` login/URL wiring, external OpenRouter API (`requests` + env vars) and `beautifulsoup4` for `utils`.
+- Key dependencies: `contracts` app for models/forms/views, `STATZWeb` login/URL wiring, external OpenRouter API (`requests` + env vars).
 - Risky files to review first: `views.py` (AI/enrichment logic), `openrouter_config.py`, `templates/suppliers/supplier_detail.html`, `templates/suppliers/supplier_enrich.html`.
 
 

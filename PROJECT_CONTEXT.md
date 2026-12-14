@@ -39,11 +39,11 @@ Multi-app Django monolith. All apps share one process, one database, one auth la
 **Consumes from other apps:**
 - `products.Nsn` — FK on `Clin`
 - `suppliers.Supplier` — FK on `Clin`; supplier CRUD views live here
-- `processing.SequenceNumber` — PO/TAB number defaults on contract create
+- `intake.SequenceNumber` — PO/TAB number defaults on contract create
 - `users.UserCompanyMembership`, `users.UserSettings` — company membership sync, reminder sidebar window
 
 **Other apps consume from it:**
-- `processing` — writes finalized records into `Contract`/`Clin`
+- `intake` — writes finalized records into `Contract`/`Clin`
 - `reports` — reads schema for AI-assisted query generation
 - `transactions` — signal-tracks `Contract`, `Clin`, `ClinShipment` saves
 - `products`, `suppliers` — URL routing forwards to `contracts` views
@@ -171,7 +171,7 @@ Path construction is **not** duplicated — derivation uses the same drive-relat
 **Other apps consume from it:**
 - `contracts` — supplier CRUD form and views **live in contracts**, not here; this app owns models only
 - `quote` — RFQ targets, supplier quotes, NSN/FSC capability matching (`quote_*` tables)
-- `processing` — supplier matching during contract ingestion
+- `intake` — supplier matching during contract ingestion
 - `reports` — `OpenRouterModelSetting` endpoint for global AI model config
 
 **URL prefix:** `/suppliers/`
@@ -190,7 +190,7 @@ Path construction is **not** duplicated — derivation uses the same drive-relat
 
 **Other apps consume from it:**
 - `contracts` — `Clin` FK to `Nsn`
-- `processing` — NSN matching
+- `intake` — NSN matching
 - `quote` — freight sub-modal writes NSN dimension fields
 
 **URL prefix:** `/products/nsn/` — routes to `contracts.views.NsnUpdateView`/`NsnSearchView`; no standalone views
@@ -205,7 +205,7 @@ Path construction is **not** duplicated — derivation uses the same drive-relat
 **Owns:** `Transaction` (generic FK change rows keyed to any model)
 
 **Consumes from other apps:**
-- `contracts.Contract`, `contracts.Clin`, `contracts.ClinShipment` (`pod_date` only), `suppliers.Supplier` — tracked via signals in `transactions/signals.py`
+- `contracts.Contract`, `contracts.Clin`, `contracts.ClinShipment`, `contracts.ClinSplit`, `contracts.ContractLevelCharge`, `contracts.IdiqContract`, `suppliers.Supplier` — tracked via signals in `transactions/signals.py`
 - `auth.User` — change attribution
 
 **Other apps consume from it:**
@@ -245,7 +245,7 @@ Path construction is **not** duplicated — derivation uses the same drive-relat
 - **Manual SQL deploy boundary:** `dibbs/sql/usp_process_award_staging.sql` and the production `dibbs_we_won_awards` view are not managed by Django migrations. Every SQL-file change must be redeployed manually via SSMS to every environment. Bump the in-body `PROC_VERSION` and `dibbs/services/proc_versions.py` together. `python manage.py verify_stored_procs` compares live vs expected; startup runs it non-blocking.
 - **`scrape_awards` resilience:** Per-date failures are isolated (batch → `FAILED`, loop continues). `MAX_CONSECUTIVE_FAILURES = 3` aborts the remaining queue on systemic faults. Import failures delete that `stage_id`'s staging rows before re-raising. Post-import WARNING when imported awards have empty `award_basic_number_url`.
 - **Stale award staging cleanup:** `python manage.py purge_stale_award_staging --older-than-hours=24 --dry-run`. Never blanket-truncate staging tables.
-- Background tasks (via `core/management/commands/run_background_tasks.py` + `core.ScheduledTask`; WebJob heartbeat every minute, 6 AM–5 PM CT):
+- Background tasks (via `core/management/commands/run_background_tasks.py` + `core.ScheduledTask`; WebJob heartbeat hourly at 11:00–22:00 UTC (6 AM–5 PM CT)):
   - `poll_we_won_today` (15 min): `dibbs/services/poll_we_won_today.py` (wrapped in `dibbs/tasks/poll_we_won_today.py`). Enabled by `WE_WON_POLL_ENABLED=true`. `make_www_session()` (requests only). Inserts `AwardImportBatch` with source `hot_poll`, never touched by nightly reconciliation; nightly `scrape_awards` is the backstop.
   - `file_dfas_receipts` (15 min, run_order 11): `contracts/tasks/dfas_receipts.py`. Guarded by `DFAS_RECEIPTS_ENABLED=true` (read from `os.environ` inside the task; unset means a no-op). Files DFAS payment-notice mail from finance@ into the contract SharePoint folder. See `contracts/CONTEXT_contracts.md`.
   - **Mod leak gate (hot poll):** `parse_awdrecs_html` must populate `Last_Mod_Posting_Date` so MOD rows route to `dibbs_award_mod`, never `WeWonAward` / Intake drafts.
@@ -257,7 +257,7 @@ Path construction is **not** duplicated — derivation uses the same drive-relat
 ---
 
 ### `quote` — DIBBS Quoting Workflow
-**Purpose:** Owns the whole quoting workflow and all its data: solicitation pipeline state, supplier NSN/FSC capabilities + additive matching, RFQ dispatch, `quotes@` mailbox, supplier quotes with landed-cost buildup, bid staging, BQ export, post-award "Our Bids" analytics. Phase 1–4 screens are not built yet (placeholder dashboard).
+**Purpose:** Owns the whole quoting workflow and all its data: solicitation pipeline state, supplier NSN/FSC capabilities + additive matching, RFQ dispatch, `quotes@` mailbox, supplier quotes with landed-cost buildup, bid staging, BQ export, post-award "Our Bids" analytics. Workflow screens are live: solicitation queue, mailbox, bid board with BQ export, Our Bids, and RFQ queue.
 
 **Owns:** `QuoteSolicitation`, `QuoteSupplierNSN`, `QuoteSupplierFSC`, `QuoteCapabilityImport`, `QuoteSolicitationMatch`, `QuoteRFQ`, `QuoteSupplierQuote`, `QuotePackhouseRFQ`, `QuoteBid`, `QuoteEmail`, `QuoteEmailAttachment`, `QuoteEmailSolLink`, `QuoteEmailScan`, `BidOutcome`, and its own settings store `QuoteSetting` / `QuoteSettingChange` / `QuoteTestSend` (registry in `quote/services/app_settings.py`; not `users.UserSettings`) (all `quote_*` tables)
 
@@ -447,7 +447,7 @@ File format and validation rules are in `release_notes/README-rn.md`.
 | Global AI model config | `suppliers.OpenRouterModelSetting` | `suppliers` enrichment, `reports` AI stream |
 | Reminder footer pill / popup counts | `contracts/context_processors.py` | All templates extending `contract_base.html` |
 | PO/TAB sequence numbers | `intake.SequenceNumber` | `intake` finalization into `contracts.Contract`; `initialize_sequence_numbers` management command |
-| Field-change audit | `transactions/signals.py` | `contracts.Contract`, `contracts.Clin`, `contracts.ClinShipment` (`pod_date`), `suppliers.Supplier` |
+| Field-change audit | `transactions/signals.py` | `contracts.Contract`, `contracts.Clin`, `contracts.ClinShipment`, `contracts.ClinSplit`, `contracts.ContractLevelCharge`, `contracts.IdiqContract`, `suppliers.Supplier` |
 | Background task registry | `core.ScheduledTask` + `core/management/commands/run_background_tasks.py` | `dibbs/tasks/`, other app task modules |
 | CSS / design system | `static/css/theme-vars.css`, `app-core.css`, `utilities.css` | All templates |
 | Microsoft Graph API token | `users.UserOAuthToken` | `quote` (RFQ mail, planned), `intake` (award mail) |
@@ -493,16 +493,16 @@ File format and validation rules are in `release_notes/README-rn.md`.
 
 ### When changing `Contract` or `Clin` fields
 Required updates: `contracts/models.py` + migration + `contracts/forms.py` + affected `contracts/views/*` + templates + `contracts/CONTRACTS_APP_CURRENT_STATE.md`.
-Downstream: `processing/models.py` finalization mapping, `transactions/signals.py` tracked fields.
+Downstream: `intake/finalize.py` finalization mapping, `transactions/signals.py` tracked fields.
 
 ### When changing `Supplier` fields
 Required: `suppliers/models.py` + migration + `contracts/forms.py` (`SupplierForm`) + `contracts/views/supplier_views.py` + `templates/suppliers/*` + `transactions/signals.py`.
 
 ### When changing `Nsn` fields
-Required: `products/models.py` + migration + `contracts/forms.py` (`NsnForm`) + `contracts/views/nsn_views.py`/`idiq_views.py` + `processing` matching views + raw SQL in `SQL/migrate_data.sql` if table/column names change.
+Required: `products/models.py` + migration + `contracts/forms.py` (`NsnForm`) + `contracts/views/nsn_views.py`/`idiq_views.py` + `intake` matching views + raw SQL in `SQL/migrate_data.sql` if table/column names change.
 
-### When sending data from `processing` → `contracts`
-Finalization is the only write path. Never write `Contract`/`Clin` from processing views outside of the finalization functions (`finalize_contract`, `finalize_idiq_contract`).
+### When sending data from `intake` → `contracts`
+Finalization is the only write path. Never write `Contract`/`Clin` from intake views outside of the finalization function (`finalize_draft` in `intake/finalize.py`).
 
 
 ### When using `request.active_company`

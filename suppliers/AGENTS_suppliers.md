@@ -141,7 +141,6 @@ For `name`, `supplier_type`, `prime`, and `is_packhouse`, the supplier detail pa
 |-----|----------------|
 | `contracts` | `Supplier`, `SupplierType`, `SupplierCertification`, `SupplierClassification`, `Contact`, `SupplierContactCategory`, `CertificationType`, `ClassificationType` |
 | `products` | `Supplier` (FK on product model) |
-| `processing` | `Supplier` (matching and processing views) |
 | `quote` | `Supplier` (capabilities, matches, RFQs, supplier quotes, packhouse) |
 | `transactions` | `Supplier` (signal handlers) |
 
@@ -237,8 +236,8 @@ For `name`, `supplier_type`, `prime`, and `is_packhouse`, the supplier detail pa
 12. **`Contact.categories` M2M** — category assignment for a contact must go through `supplier_contact_set_categories` (`POST /suppliers/<pk>/contact/<contact_id>/categories/`) or Django admin. The endpoint validates that every submitted category id exists and is `is_active=True`, and that the contact belongs to the supplier in the URL. Use `prefetch_related("categories")` when listing contacts with their categories.
 13. **`Primary` category** — global `SupplierContactCategory` row (not per-supplier). Multiple contacts per supplier may hold the Primary category. Canonical lookup: `Contact.objects.filter(supplier=supplier, categories__name="Primary")`. First contact saved for a supplier is auto-assigned Primary via `assign_primary_category()` in `suppliers/contact_categories.py`.
 14. **`SupplierContactCategory` is global** — do not add a supplier FK; scope is implicit through `Contact.supplier`.
-15. **RFQ dispatch (implemented 2026-06-30):** RFQ emails target all contacts with the **Sales** category (`SALES_CATEGORY_NAME` in `suppliers/contact_categories.py`). Migration `0013_migrate_rfq_email_to_sales_contacts` backfilled Sales contacts from legacy `rfq_email` values. `Supplier.rfq_email` is deprecated/dormant — dispatch falls back to it only when no Sales contacts exist; see `sales/services/email.py::resolve_supplier_rfq_recipients`. On the supplier detail page, **Sales** category pills on contact cards are the canonical RFQ-recipient signal; the standalone RFQ Email section was removed.
-16. **`SupplierAlias` is manual-entry only.** Cori/Barb add and remove aliases on the supplier detail page (`save_supplier_alias` / `delete_supplier_alias`). The DIBBS scraper, SAM stub helpers (`sales/services/suppliers.py`), enrichment pipeline, and supplier portal API must never write `SupplierAlias`. Case-insensitive duplicate prevention lives in the view (`name__iexact`); the `UniqueConstraint` on `(supplier, name)` is a DB backstop only — do not rely on it for the user-facing error.
+15. **RFQ dispatch (implemented 2026-06-30):** RFQ emails target all contacts with the **Sales** category (`SALES_CATEGORY_NAME` in `suppliers/contact_categories.py`). Migration `0013_migrate_rfq_email_to_sales_contacts` backfilled Sales contacts from legacy `rfq_email` values. `Supplier.rfq_email` is deprecated/dormant — dispatch falls back to it only when no Sales contacts exist; see `quote/services/rfq.py::resolve_recipients`. On the supplier detail page, **Sales** category pills on contact cards are the canonical RFQ-recipient signal; the standalone RFQ Email section was removed.
+16. **`SupplierAlias` is manual-entry only.** Cori/Barb add and remove aliases on the supplier detail page (`save_supplier_alias` / `delete_supplier_alias`). The DIBBS scraper, enrichment pipeline, and supplier portal API must never write `SupplierAlias`. Case-insensitive duplicate prevention lives in the view (`name__iexact`); the `UniqueConstraint` on `(supplier, name)` is a DB backstop only — do not rely on it for the user-facing error.
 17. **openpyxl rejects tz-aware datetimes** — convert `DateTimeField` values via `timezone.localtime(value).date()` before writing Excel date cells (`supplier_contracts_export`).
 
 ---
@@ -274,7 +273,7 @@ For `name`, `supplier_type`, `prime`, and `is_packhouse`, the supplier detail pa
 
 **Main cross-app dependencies:**
 - `contracts` (models, forms, views — bidirectional)
-- `products`, `processing`, `quote`, `transactions` (import `Supplier`)
+- `products`, `quote`, `transactions` (import `Supplier`)
 - `reports` templates (reverse `suppliers:` URLs)
 
 **Security-sensitive areas:**

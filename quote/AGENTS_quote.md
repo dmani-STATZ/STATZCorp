@@ -337,8 +337,8 @@ permission gating silently stops applying.
 - **Settings are read from the database on every use.** No cache, no module-level value. Adding a
   setting is a `REGISTRY` entry in `services/app_settings.py` only: no migration, no template edit.
   An unknown key raises `KeyError`. `scan_daily_spend_usd` is enforced in `email_scan.process_scan_queue`
-  (automatic scans only) from `APIUsageLog`; keep it read-only (never `APIBudget.get()`). `email_scan_enabled` stays `available=False` until background
-  scanning is built; the server refuses to change it. It is not the mailbox Scan quote flag.
+  (automatic scans only) from `APIUsageLog`; keep it read-only (never `APIBudget.get()`). `email_scan_enabled` is an editable switch (default off); turning it on needs the
+  confirmation tick and stamps `email_scan_enabled_at`. It is not the mailbox Scan quote flag.
 
 ## 5. Files That Commonly Need to Change Together
 

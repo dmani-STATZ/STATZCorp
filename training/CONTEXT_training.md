@@ -82,7 +82,7 @@ The `training` app is the compliance training hub inside STATZCorp, pairing acco
 
 ## 11. Integrations and Cross-App Dependencies
 - `STATZWeb/urls.py` includes `path('training/', include('training.urls'))`, so `/training/` is mounted alongside other feature apps.
-- Base navigation (`templates/base_template.html`) adds a “Training” link that points to `training:dashboard`, and the landing page config (`templates/index.html`) references a `training` tile, so other templates assume training exists.
+- Base navigation (`templates/base_template.html`) adds a “Training” link that points to `training:dashboard`, so other templates assume training exists.
 - The app depends on Django's built-in `auth.User` (imported in `models.py`, `views.py`, `forms.py`, `tests.py`), so every training record connects back to the central user table.
 - No other app currently imports `training` models, so the primary integration points are the shared URLs/nav and the common `User` entity.
 
@@ -114,6 +114,7 @@ There are no asynchronous workers or scheduled jobs. Every report or export runs
 1. `CmmcDocumentUploadFormTest`: verifies validation logic (valid/invalid combos, active-user filtering, required fields).
 2. `AdminCmmcUploadViewTest`: checks staff access, document uploads/updates, redirects, and context data for recent uploads.
 3. `CmmcDocumentUploadIntegrationTest`: runs comprehensive upload scenarios across account types/courses and ensures invalid combos are rejected.
+4. `MarkCompleteRecertifyTest`: covers `mark_complete` for first completion and for recertification.
 Current coverage stops short of dashboards, AW flows, audit exports, and user requirement templates.
 
 ## 16. Migrations / Schema Notes

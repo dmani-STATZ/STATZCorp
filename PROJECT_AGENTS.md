@@ -13,9 +13,9 @@ Use this reading order before editing:
 - Target app `CONTEXT_<app>.md`.
 - Target app `AGENTS_<app>.md`.
 - Coupled app docs when changing shared concepts:
-- `contracts` + `processing` + `transactions` for `Contract`/`Clin` changes.
+- `contracts` + `intake` + `transactions` for `Contract`/`Clin` changes.
 - `suppliers` + `contracts` + `quote` + `transactions` for supplier changes.
-- `products` + `contracts` + `processing` for `Nsn` changes.
+- `products` + `contracts` + `intake` for `Nsn` changes.
 - `users` + `STATZWeb/middleware.py` for auth/permissions/company-scoping changes.
 - Shared global files as needed:
 - `templates/base_template.html` for global URL reversals/navigation.
@@ -26,14 +26,14 @@ This repository is a multi-app Django monolith with app-based ownership but stro
 
 - Core domain center: `contracts`.
 - Identity/permissions center: `users` plus `STATZWeb/middleware.py`.
-- Staging-to-canonical pipeline: `processing` writes into `contracts`.
-- Audit side effects: `transactions` signals on `Contract`, `Clin`, `ClinShipment` (`pod_date` only), and `Supplier` saves.
+- Staging-to-canonical pipeline: `intake` writes into `contracts`.
+- Audit side effects: `transactions` signals on `Contract`, `Clin`, `ClinShipment`, `ClinSplit`, `ContractLevelCharge`, `IdiqContract`, and `Supplier` saves.
 - Supplier/NSN split ownership: `suppliers` and `products` models, but important UI/views in `contracts`.
-- Reporting/export-heavy runtime: `contracts`, `quote` (BQ export, planned), `reports`, `training`, `tools`, `accesslog`, `users` all stream files.
-- Cross-cutting infrastructure: **`core`** — lightweight app for shared wiring (e.g. **`core/management/commands/run_background_tasks.py`**, the Azure WebJob orchestrator that invokes task modules such as **`dibbs/tasks/poll_we_won_today.py`**). Background tasks are driven by the **`ScheduledTask`** model (`core.ScheduledTask`): per-task `interval_minutes`, stale-lock detection with `freeze_count` diagnostics, and a **1-minute** WebJob heartbeat (`webjobs/background_tasks/settings.job`). New tasks must be registered in both the **`TASK_FUNCTIONS`** dict in `run_background_tasks.py` and a **`ScheduledTask`** table row. `core` also owns `APIBudget` + `APIUsageLog` models and `core/anthropic_client.py` — the central wrapper for all Anthropic API calls. All new Anthropic API calls must use `call_anthropic()` from this module. Per-call token usage is automatically recorded and debited from the running balance. Models are Claude Haiku 5.5 / Claude Sonnet 5.5; rules: (1) every Claude call goes through `call_anthropic()` — the `anthropic` SDK is not used; (2) never hardcode a Claude model string — import `CLAUDE_HAIKU_MODEL` / `CLAUDE_SONNET_MODEL` from `core.anthropic_client`; (3) never send `temperature`, `top_p`, `top_k`, `budget_tokens`, forced `tool_choice`, `thinking: {"type": "disabled"}`, or an assistant prefill (400 on the 5.5 models); (4) always read response text with `extract_text()`, never `content[0]`; (5) per-model thinking and effort live in `MODEL_REQUEST_DEFAULTS` — change them there, not at call sites; (6) the supplier-enrich model is stored in the database (`suppliers.models.OpenRouterModelSetting`) and must be updated by hand when models change. Application Insights uses **`azure-monitor-opentelemetry`** (`configure_azure_monitor` in `core.apps.CoreConfig.ready`). Do not add `opencensus-*` packages or `OpencensusMiddleware` — the retired OpenCensus Azure handler sets `self.lock = None`, and Python 3.13+ `logging.Handler.handle()` then raises `TypeError: 'NoneType' object does not support the context manager protocol` into the caller's thread (this is what broke intake PDF parsing on 2026-09-14).
+- Reporting/export-heavy runtime: `contracts`, `quote` (BQ export), `reports`, `training`, `tools`, `accesslog`, `users` all stream files.
+- Cross-cutting infrastructure: **`core`** — lightweight app for shared wiring (e.g. **`core/management/commands/run_background_tasks.py`**, the Azure WebJob orchestrator that invokes task modules such as **`dibbs/tasks/poll_we_won_today.py`**). Background tasks are driven by the **`ScheduledTask`** model (`core.ScheduledTask`): per-task `interval_minutes`, stale-lock detection with `freeze_count` diagnostics, and an **hourly** WebJob heartbeat (`"0 * 11-22 * * *"` in `webjobs/background_tasks/settings.job`, 6 AM–5 PM CT). New tasks must be registered in both the **`TASK_FUNCTIONS`** dict in `run_background_tasks.py` and a **`ScheduledTask`** table row. `core` also owns `APIBudget` + `APIUsageLog` models and `core/anthropic_client.py` — the central wrapper for all Anthropic API calls. All new Anthropic API calls must use `call_anthropic()` from this module. Per-call token usage is automatically recorded and debited from the running balance. Models are Claude Haiku 5.5 / Claude Sonnet 5.5; rules: (1) every Claude call goes through `call_anthropic()` — the `anthropic` SDK is not used; (2) never hardcode a Claude model string — import `CLAUDE_HAIKU_MODEL` / `CLAUDE_SONNET_MODEL` from `core.anthropic_client`; (3) never send `temperature`, `top_p`, `top_k`, `budget_tokens`, forced `tool_choice`, `thinking: {"type": "disabled"}`, or an assistant prefill (400 on the 5.5 models); (4) always read response text with `extract_text()`, never `content[0]`; (5) per-model thinking and effort live in `MODEL_REQUEST_DEFAULTS` — change them there, not at call sites; (6) the supplier-enrich model is stored in the database (`suppliers.models.OpenRouterModelSetting`) and must be updated by hand when models change. Application Insights uses **`azure-monitor-opentelemetry`** (`configure_azure_monitor` in `core.apps.CoreConfig.ready`). Do not add `opencensus-*` packages or `OpencensusMiddleware` — the retired OpenCensus Azure handler sets `self.lock = None`, and Python 3.13+ `logging.Handler.handle()` then raises `TypeError: 'NoneType' object does not support the context manager protocol` into the caller's thread (this is what broke intake PDF parsing on 2026-09-14).
 - Hidden arcade app: `arcade` — daily puzzle arcade (Lights Out, Wordle-style, Nonogram) plus Backyard Marauder (real-time shooter, not a PuzzleGame), completely isolated from domain models with zero cross-app imports.
 - UI pattern mix: server-rendered templates with significant inline JS in several apps.
-- Background pattern: no Celery/task queue files; most heavy work is synchronous request-time logic. The **`core`** app houses cross-cutting infrastructure; **`core/management/commands/run_background_tasks.py`** is the WebJob entry (1-minute heartbeat) that reads **`ScheduledTask`** rows and runs due tasks (Azure **`webjobs/background_tasks/`**). Individual task modules live under app-owned packages such as **`dibbs/tasks/`** (e.g. **`poll_we_won_today`**) and are imported by that command. **Pattern:** add a new callable in the owning app’s **`tasks/`** package, register it in **`TASK_FUNCTIONS`** in **`run_background_tasks.py`**, and seed a **`ScheduledTask`** row (migration or admin).
+- Background pattern: no Celery/task queue files; most heavy work is synchronous request-time logic. The **`core`** app houses cross-cutting infrastructure; **`core/management/commands/run_background_tasks.py`** is the WebJob entry (hourly heartbeat) that reads **`ScheduledTask`** rows and runs due tasks (Azure **`webjobs/background_tasks/`**). Individual task modules live under app-owned packages such as **`dibbs/tasks/`** (e.g. **`poll_we_won_today`**) and are imported by that command. **Pattern:** add a new callable in the owning app’s **`tasks/`** package, register it in **`TASK_FUNCTIONS`** in **`run_background_tasks.py`**, and seed a **`ScheduledTask`** row (migration or admin).
 
 ### Adding a New Background Task
 
@@ -83,7 +83,7 @@ freeze_count    — 0
 last_run_at     — None (null — task will run on first heartbeat)
 ```
 
-**No WebJob redeployment is required** when adding a new task. The 1-minute heartbeat picks up new ScheduledTask rows automatically on the next tick.
+**No WebJob redeployment is required** when adding a new task. The hourly heartbeat picks up new ScheduledTask rows automatically on the next tick.
 
 ## 4. Global Safe-Edit Rules
 - **MSSQL / pyodbc data migrations (no MARS):** SQL Server via `mssql-django` cannot hold an open server-side read cursor while another command runs on the same connection. In `RunPython` migrations, never use `.iterator()` or iterate a lazy queryset while calling `.get()`, `.save()`, `.create()`, or `bulk_create`/`bulk_update` on the same connection. Materialize reads first with `list(queryset.values(...))` or `list(queryset.only(...))`, build in-memory lookup dicts, then batch writes (≤500 per batch inside `transaction.atomic()`). See `contracts/migrations/0061_backfill_contract_status_history.py` and the historical `sales/migrations/0052_backfill_dibbs_award_mod_matched_contract.py` (git history; replaced by `dibbs/0001`).
@@ -98,7 +98,7 @@ last_run_at     — None (null — task will run on first heartbeat)
 - Treat `templates/base_template.html` as a shared contract. URL-name changes there break multiple apps.
 - Keep SQL execution guardrails in `reports/utils.py` (`run_select`, `is_safe_select`) and do not bypass them in views.
 - Treat export/download endpoints as sensitive. Keep access controls, filters, and expected columns intact.
-- Ignore legacy snapshot files unless explicitly asked (`contracts/views.orig`, `contracts/migrations/0002_create_views.py.bak`).
+- Ignore legacy snapshot files unless explicitly asked.
 - **Stored procedures deploy out-of-band from the repo.** Any migration that adds a `NOT NULL` column to a table written by a stored procedure must ship with a matching proc update and a `PROC_VERSION` bump in the same PR. The change is not "shipped" until the proc is redeployed in production SSMS. `python manage.py verify_stored_procs` gates CI/on-demand checks (exit non-zero on drift) but must never abort App Service startup.
 
 ## 5. When Repo-Wide Search Is Mandatory
@@ -107,8 +107,8 @@ Run repo-wide search before any of these changes:
 - Renaming fields on `contracts.Contract`, `contracts.Clin`, `suppliers.Supplier`, `products.Nsn`.
 - Renaming URL names in any app namespace used outside that app (`contracts:`, `suppliers:`, `users:`, `reports:`, `inventory:`, `training:`, `tools:`).
 - Renaming template paths used by includes/extends or cross-app render calls.
-- Changing status/choice values used as raw strings in views/templates (`processing`, `reports`, `training`, `quote` statuses).
-- Changing JSON payload keys used by JS (`processing/static/processing/js`, `templates/suppliers/supplier_enrich.html`).
+- Changing status/choice values used as raw strings in views/templates (`intake`, `reports`, `training`, `quote` statuses).
+- Changing JSON payload keys used by JS (`intake/static/intake/js`, `templates/suppliers/supplier_enrich.html`).
 - Changing permission/setting keys (`AppRegistry`, `AppPermission`, `UserSettings` names like `reports_ai_model`, `current_company_id`).
 - Changing export/report columns or field mappings (the quote BQ writer, `contracts` export views, `reports` SQL outputs).
 - Changing signal or middleware behavior (`transactions/signals.py`, `users/signals.py`, `STATZWeb/middleware.py`, `users/middleware.py`).
@@ -118,11 +118,11 @@ Run repo-wide search before any of these changes:
 ## 6. Common Coupled Change Patterns
 - `Contract`/`Clin` schema changes:
 - `contracts/models.py` + migration + `contracts/forms.py` + relevant `contracts/views/*` + templates.
-- Plus downstream: `processing/models.py` and finalization mapping, `transactions/signals.py`.
+- Plus downstream: `intake/finalize.py`, matching in `intake/matchers.py`, `transactions/signals.py`.
 - `Supplier` schema changes:
 - `suppliers/models.py` + migration + `contracts/forms.py` (`SupplierForm`) + `contracts/views/supplier_views.py` + `templates/suppliers/*` + `transactions/signals.py`.
 - `Nsn` schema changes:
-- `products/models.py` + migration + `contracts/forms.py` (`NsnForm`) + `contracts/views/nsn_views.py`/`idiq_views.py` + `processing` matching views + raw SQL references (`SQL/migrate_data.sql`) when table/column names change.
+- `products/models.py` + migration + `contracts/forms.py` (`NsnForm`) + `contracts/views/nsn_views.py`/`idiq_views.py` + `intake/matchers.py` + raw SQL references (`SQL/migrate_data.sql`) when table/column names change.
 - Permission-registry changes:
 - `users/models.py` (`AppRegistry`, `AppPermission`) + `users/admin.py` + `users/management/commands/*app*` + `STATZWeb/middleware.py`.
 - Portal/calendar model changes:
@@ -164,7 +164,7 @@ Run repo-wide search before any of these changes:
 
 ## 7. App Boundary Rules
 - `contracts` is the canonical source for contract/CLIN/company lifecycle data.
-- `processing` is staging/workflow data. It should translate into `contracts` records, not duplicate canonical business rules long-term.
+- `intake` is staging/workflow data. It should translate into `contracts` records, not duplicate canonical business rules long-term.
 - `transactions` is downstream audit infrastructure. Do not move business logic there; keep it as observer/edit modal support.
 - `suppliers` owns supplier models and enrichment logic, but supplier CRUD form/view flow is largely in `contracts`.
 - `products` owns NSN models, but NSN editing/search views are wired from `contracts`.
@@ -185,7 +185,7 @@ Run repo-wide search before any of these changes:
 - Keep restrictive field allowlists on enrichment/update endpoints (`suppliers` apply enrichment, similar write APIs).
 - Document browser (`contracts/views/documents_views.py`) uses service principal credentials (client credentials flow) for SharePoint access. All folder listing and uploads are done on behalf of the service principal, not the logged-in user. User permissions are enforced at the Django level through `request.active_company` contract scoping.
 - Treat uploads/downloads as sensitive:
-- PDF/file handlers in `tools`, `training`, `processing`, `contracts` should keep size/type/permission checks.
+- PDF/file handlers in `tools`, `training`, `intake`, `contracts` should keep size/type/permission checks.
 - `parse_procurement_history()` in `dibbs/services/dibbs_pdf.py` uses `pypdf.PdfReader` to extract text from raw PDF bytes. DIBBS serves `.PDF` files directly — not ZIPs. The old ZIP-based approach was incorrect and has been replaced. The `pypdf` package is a declared dependency in `requirements.txt`.
 - **`NsnProcurementHistory`** rows are keyed on `(nsn, contract_number)`. `save_procurement_history()` inserts new rows with `first_seen_sol` / `last_seen_sol`; for existing keys it updates **`last_seen_sol`** and **`extracted_at`** only — it does not overwrite price, quantity, or other historical fields.
 - Exports should remain authenticated and scoped.
@@ -196,7 +196,7 @@ Run repo-wide search before any of these changes:
 - The BQ export column map (documented in `quote/CONTEXT_quote.md` §8–10) is a strict contract. Field renames must update the writer.
 - Validate export changes end-to-end in:
 - `contracts` (CSV/XLSX and folder tracking exports),
-- `quote` (BQ export, once built),
+- `quote` (BQ export),
 - `reports` (CSV export),
 - `training` and `accesslog` (PDF exports),
 - `tools` (PDF/ZIP outputs),
@@ -216,7 +216,7 @@ Test coverage is uneven but growing. Apps with real test suites:
 - `training` — substantial coverage (`training/tests.py`)
 - `intake` — lock semantics, schema validation, matcher, editor flow (`intake/tests.py`)
 - `contracts` — CLIN Fix tool (`contracts/tests/test_clin_fix.py`), contract create service (`contracts/tests/test_create_service.py`)
-- `reports` — minimal automated coverage; relies on manual verification flows
+- `reports` — no automated coverage; relies on manual verification flows
 
 Always run tests scoped to the app(s) you modified:
 
@@ -250,7 +250,7 @@ After behavior changes, expected verification is:
 - `reports` admin JS depends on specific DOM IDs and posts to `suppliers:global_ai_model_config`; API/name drift breaks UI silently.
 - `transactions` modal JS uses hardcoded `/transactions/...` endpoints, not Django URL reversal.
 - Global auth behavior varies with `settings.REQUIRE_LOGIN`; undecorated views can become reachable in environments where login is off.
-- Legacy snapshot files (`contracts/views.orig`, `.bak` migration file) can be mistaken for live code.
+- Legacy snapshot files can be mistaken for live code.
 - **No `__date` ORM transforms on date fields.** Reminder and contract date fields that were migrated are `DateField`, not `DateTimeField`. Do not use `__date` lookups (for example `reminder_date__date__lte=today`) — those transforms apply to `DateTimeField` and raise `FieldError` on `DateField`. Query date fields directly (for example `reminder_date__lte=today`).
 - **No time format specifiers in templates for date-only fields.** Migrated `DateField` values cannot use Django date format characters that imply time (`g`, `G`, `h`, `H`, `i`, `s`, `A`, `a`, `c`). Using them raises `TypeError`. Use date-only formats such as `M j, Y` or `Y-m-d`.
 - **No `datetime-local` inputs for date-only fields.** HTML inputs bound to a `DateField` must use `type="date"`, not `type="datetime-local"`. The latter submits a datetime string that `DateField` validation rejects.
@@ -266,7 +266,7 @@ After behavior changes, expected verification is:
 6. Add/update migrations when schema changes.
 7. Verify with commands and manual smoke tests across coupled flows.
 8. Summarize affected apps, residual risk, and manual checks performed.
-9. **`processing.services.pdf_parser`:** Keep award PDF parsing and queue ingestion (`parse_award_pdf`, `ingest_parsed_award`) independent of HTTP, request objects, and view-layer concerns. Call them only from orchestration code (e.g. `upload_award_pdf` in `processing_views.py`), not from middleware or template tags.
+9. **`intake.pdf_parser`:** Keep award PDF parsing (`parse_award_pdf`) independent of HTTP, request objects, and view-layer concerns. Call it only from orchestration code (e.g. the upload view `upload_pdfs` in `intake/views.py`), not from middleware or template tags.
 
 ## 13. Escalation Triggers
 Slow down and inspect deeply before editing when changes involve:
@@ -286,9 +286,9 @@ Slow down and inspect deeply before editing when changes involve:
 - `STATZWeb/settings.py`, `STATZWeb/urls.py`.
 - Target app `CONTEXT_<app>.md` and `AGENTS_<app>.md`.
 - Most coupled areas:
-- `contracts` <-> `processing` <-> `transactions`.
+- `contracts` <-> `intake` <-> `transactions`.
 - `contracts` <-> `suppliers` <-> `quote`; `dibbs` -> `intake` / `contracts` / `products` / `quote`.
-- `products` <-> `contracts` <-> `processing`.
+- `products` <-> `contracts` <-> `intake`.
 - `users` permissions/company state <-> `STATZWeb/middleware.py`.
 - Riskiest edit types:
 - Shared model/field renames, URL-name renames, permission/middleware changes, signal/save-path changes, export mapping changes.
@@ -300,68 +300,14 @@ Slow down and inspect deeply before editing when changes involve:
 - Manual cross-app smoke tests for permissions, scoping, transactions history, and exports.
 
 
-## 15. Key Processing Workflow Notes
+## 15. Key Intake Workflow Notes
 
-### IDIQ Parser Detection and Shadow-Schema Metadata
-
-**Contract number regex:** `_RE_DLA_CONTRACT` uses `[A-Z0-9]{4}` for the trailing segment (was `\d{4}`) so alphanumeric suffixes like `SPE7M5-26-D-60JK` are matched. Position-9 (the single letter after the second hyphen) is restricted to valid award-type characters `[DFPVCMAN]` so solicitation (`R`) and quote (`Q`) references in body text are not mistaken for contract numbers.
-
-**Detection (two independent gates — either triggers IDIQ):**
-1. **Type-code gate:** Strip hyphens from the extracted contract number and check `position[8] == 'D'` (1-based: 9th character). For `SPE7M5-26-D-60JK` → bare `SPE7M526D60JK`[8] = `'D'`.
-2. **Text gate:** Document contains the phrase "Indefinite Delivery Contract" (via `_RE_IDIQ_TEXT_DETECT`).
-
-Both gates set `contract_type = "IDIQ"` after `_apply_contract_number_rules`.
-
-**Metadata extraction (IDIQ only):**
-| Field | Exact source pattern |
-|---|---|
-| `idiq_max_value` | `Contract Maximum Value: $<amount>` |
-| `idiq_min_guarantee` | `Guaranteed Contract Minimum Quantity: <qty>` |
-| `idiq_term_months` | `_RE_IDIQ_TERM` captures `(one\|...\|N) (year\|month)[s] [period]` → `_term_to_months(qty, unit)` |
-| `idiq_option_months` | `_RE_IDIQ_OPTION_ZERO` / `_RE_IDIQ_OPTION_COUNT` on body text (e.g. “with 3 one-year options”, “Zero (0) Options”) → total option span in months |
-
-`_term_to_months(qty_str, unit)` accepts either a word (`"one"`, `"five"`) or digit string. Examples: `"one", "year"` → 12; `"five", "year"` → 60; `"6", "month"` → 6.
-
-**`option_length` field:** `IdiqContract.option_length` stores total option period in months (integer). `0` is a valid value meaning Zero Options. Use `is not None` checks, not truthiness, when testing whether a value has been set.
-
-Per-CLIN: `_extract_min_order_qty_map` scans up to 800 chars after each CLIN item-number marker for "Minimum Delivery Order Quantity". Result stored in `ClinParseResult.min_order_qty_text`.
-
-**Shadow Schema format** — packed into `QueueContract.description` by `ingest_parsed_award` when `contract_type` is IDIQ:
-```
-IDIQ_META|TERM:12|OPT:36|MAX:350000|MIN:19
-```
-`TERM`, `OPT`, `MAX`, and `MIN` segments are optional; only segments with extracted values are appended. `start_processing` copies `queue_item.description` into `ProcessContract.description` so metadata survives into the edit phase.
-
-For IDIQ CLINs, `QueueClin.nsn_description` is set to the min delivery order quantity string (e.g. `"5 EA"`) rather than item nomenclature, so the IDIQ processing page can initialise min-order-qty inputs from parsed data.
-
-**Routing:** `start_processing` checks `queue_item.contract_type == 'IDIQ'` and returns a `redirect_url` pointing to `processing:idiq_processing_edit` instead of the standard `process_contract_edit` view. The queue JS reads `data.redirect_url` (new field) if present before falling back to the default edit URL.
-
-**IDIQ Processing Page (`idiq_processing_edit`):** Unpacks the shadow-schema string from `process_contract.description`, displays Term / Option Length / Max Value / Min Guarantee editable header fields, and a CLIN table with NSN Match, Supplier Match, and Min Order Qty inputs.
-
-**Finalization (`finalize_idiq_contract`):** Validates all CLINs are matched, creates one `IdiqContract` (including `term_length` and `option_length` from the header POST) and one `IdiqContractDetails` per CLIN, then deletes the `ProcessContract` and `QueueContract` records in a single `transaction.atomic` block.
-
-**Schema additions (migrations):**
-- `QueueContract.description` (TextField, null=True) — `processing/0017`
-- `IdiqContract.max_value`, `IdiqContract.min_guarantee` (DecimalField, null=True) — `contracts/0038`
-- `IdiqContractDetails.min_order_qty` (CharField max_length=50, null=True) — same migration
-
-**IDIQ Alert Note flow:**
-- `IdiqContract.alert_note` — `TextField(null=True, blank=True)`. Non-blank values surface in:
-  - `match_idiq` JSON response key `alert_note`
-  - Intake `match` endpoint `apply` response key `alert_note` (only when `match_type='idiq'` or `target_path='parent_idiq'`)
-  - Template context key `idiq_alert_note` in `ProcessContractUpdateView` and the intake draft editor view
-- `IdiqData.alert_note` maps to `IdiqContract.alert_note` on finalization via `_finalize_idiq`. Draft key: `data['alert_note']`, POST key: `f_alert_note`.
-- `finalize_idiq_contract` (Processing) reads `alert_note` from POST and passes it to `create_idiq_from_payload`.
-- `intake:match-applied` custom event `detail` now includes `alertNote` (string, empty if none). Populated by `match_modal.js` when the server returns `alert_note` on an IDIQ apply.
-
-### Queue Merge — Match Orphaned Contract Number
-
-Orphaned `QueueContract` rows (`contract_number` empty) can be reconciled via **Match Contract** (`processing:match_contract_number`, POST `target_contract_number`). Handler runs in `transaction.atomic()` with `select_for_update()` on both rows.
-
-- **Merge into existing queue row:** If another `QueueContract` already has that contract number (same `company`), header fields are coalesced with **orphan wins** when the orphan has a value (`buyer`, `award_date`, `due_date`, `contract_value`, `contract_type`, `idiq_number`, `contractor_name`, `contractor_cage`). All `QueueClin` rows move to the target; on CLIN line-number match, orphan CLIN fields overwrite the target (orphan wins) then the orphan CLIN is deleted; otherwise the CLIN's `contract_queue` FK is repointed. Orphan `QueueContract` is deleted after merge.
-- **No queue duplicate:** The orphan's `contract_number` is set to the entered value and the row is kept.
-
-**Blocked cases:** row already has a contract number, item `is_being_processed`, or a `ProcessContract` still references the queue id.
+- **Queue:** `intake` holds in-flight work in `DraftContract` (`intake/models.py`). `AwardLedger` records the award lifecycle, and `SequenceNumber` (`intake_sequencenumber`) supplies PO/TAB numbers.
+- **Finalization:** `finalize_draft` in `intake/finalize.py` is the write path into `Contract` / `Clin` / `IdiqContract`; the draft is deleted on success (`finalize.py:161`). A DO must have a parent IDIQ (`parent_idiq_id`).
+- **Award PDF parsing:** `intake/pdf_parser.py` — `parse_award_pdf` returns an `AwardParseResult`, `detect_contract_type` maps the single-letter award-type segment of the contract number (`D` -> IDIQ, `F` -> DO, `P`/`V` -> PO, `C` -> AWD, `M` -> MOD, `A` -> AMD, `N` -> INTERNAL), and `_term_to_months` converts term text to months.
+- **IDIQ detection** has two gates in `intake/pdf_parser.py`: the type-code map above, and the "Indefinite Delivery Contract" text gate (`_RE_IDIQ_TEXT_DETECT`). The `_RE_IDIQ_*` regexes and `_term_to_months` fill max value, min guarantee, term and option months.
+- **`IdiqContract.option_length`** stores the total option period in months (`contracts/models.py`). `0` means zero options, so test with `is not None`, not truthiness.
+- **Matching:** inline buyer / NSN / supplier creation from the match modal is `intake/matchers.py` (`CREATABLE_TYPES`).
 
 ---
 

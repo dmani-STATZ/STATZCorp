@@ -115,7 +115,7 @@ Business logic within `products` is limited to:
 All other logic (search throttles, redirect decisions, JSON responses) lives in `contracts.views`. The FLIS loader runs manually, and the dossier uses a read-only FLIS selector.
 
 ## 11. Integrations and Cross-App Dependencies
-- `dibbs.models.ApprovedSource` is the active source of truth for NSN ↔ supplier relationships in the UI. `products.views.NsnDetailView.get_approved_sources_data` reads it via a lazy import (the `products → sales` direction is the only one that exists; `sales` does not import `products`). `ApprovedSource` joins to `Nsn` by string equality on `nsn` ↔ `nsn_code`, and to `Supplier` by string equality on `approved_cage` ↔ `cage_code`. There are no FKs in either direction.
+- `dibbs.models.ApprovedSource` is the active source of truth for NSN ↔ supplier relationships in the UI. `products.views.NsnDetailView.get_approved_sources_data` reads it via a lazy import (the `products → dibbs` direction is the only one that exists; `dibbs` does not import `products`). `ApprovedSource` joins to `Nsn` by string equality on `nsn` ↔ `nsn_code`, and to `Supplier` by string equality on `approved_cage` ↔ `cage_code`. There are no FKs in either direction.
 - `contracts.models.Clin` and `contracts.models.IdiqContractDetails` both FK to `products.Nsn`, so changing the `Nsn` schema will ripple through the contracts schema and migrations such as `0034`.
 - `contracts.views.nsn_views.NsnUpdateView`, `contracts.views.idiq_views.NsnSearchView`, `IdiqContractDetailsCreateView`, `IdiqContractDetailsDeleteView`, and `contracts.views.api_views` all import `Nsn`. The edit/search endpoints exposed here are actually defined in `contracts/views`, so this app must stay in sync with the contracts forms/templates.
 - `suppliers.Supplier` is referenced via the `suppliers` ManyToMany and the `SupplierNSNCapability` through table, so supplier deletions or migrations can affect capability rows.
@@ -142,13 +142,13 @@ No Celery tasks or periodic jobs. Management commands:
 - `list_unnormalized_nsns` — durable audit list of overflow / malformed `nsn_code` rows.
 
 ## 15. Testing Coverage
-`products/tests/test_nsn_utils.py`, `products/tests/test_search.py`, `products/tests/test_nsn_normalized.py`, and `products/tests/test_nsn_form.py` cover normalization utilities, the omnibox classifier, the `nsn_normalized` overflow guard on `save()`, `list_unnormalized_nsns`, and `NsnForm` / `NsnCreateView` dedup. Run:
+`products/tests/test_nsn_utils.py`, `products/tests/test_search.py`, `products/tests/test_nsn_normalized.py`, `products/tests/test_nsn_form.py`, and `products/tests/test_flis_packaging.py` cover normalization utilities, the omnibox classifier, the `nsn_normalized` overflow guard on `save()`, `list_unnormalized_nsns`, `NsnForm` / `NsnCreateView` dedup, and the FLIS packaging and freight CSV loads, `dossier_flis`, and the NSN dossier panel. Run:
 
 ```bash
-python manage.py test products.tests.test_nsn_utils products.tests.test_search products.tests.test_nsn_normalized products.tests.test_nsn_form
+python manage.py test products.tests.test_nsn_utils products.tests.test_search products.tests.test_nsn_normalized products.tests.test_nsn_form products.tests.test_flis_packaging
 ```
 ## 16. Migrations / Schema Notes
-`0001_initial.py` is the sole migration. It depends on `settings.AUTH_USER_MODEL` and `suppliers.0001_initial`.
+`0001_initial.py` is the base migration; five later migrations add packout fields, `nsn_normalized` and its backfill, dimension source notes, and FLIS packaging. It depends on `settings.AUTH_USER_MODEL` and `suppliers.0001_initial`.
 - `contracts_nsn` is created with the audit fields, descriptive columns, and is set as the table that `contracts` already expects (`db_table` is hardcoded to keep legacy SQL/views stable).
 - `supplier_nsn_capability` holds the `Nsn`/`Supplier` FKs plus optional `lead_time_days` and `price_reference`, and `Nsn.suppliers` is wired to use this through table.
 The migration uses `SeparateDatabaseAndState` to avoid touching the existing database state, which is a sign that the table names are intentionally locked.

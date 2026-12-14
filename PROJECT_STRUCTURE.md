@@ -23,7 +23,6 @@ Each app is a package with `models`, `views`, `urls`, `admin`, etc.:
 - `inventory` — Inventory
 - `contracts` — Contracts, CLINs, suppliers, NSNs, DD1155
 - `accesslog` — Access logging
-- `processing` — Processing
 - `training` — Training
 - `reports` — Reports
 - `suppliers` — Suppliers

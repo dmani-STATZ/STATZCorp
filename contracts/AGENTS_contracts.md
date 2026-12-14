@@ -80,7 +80,7 @@ This file defines safe-edit guidance for AI coding agents and future developers 
 - `contracts/models.py` — understand `on_delete` choices; `Company` uses `PROTECT` and `Nsn` uses `PROTECT`, meaning deletion will hard-fail if children exist
 - `contracts/migrations/` — check the latest migration before adding fields; 37+ migrations exist with compound indexes
 - `transactions` app signals — signals in `transactions/` fire on `Contract`, `Clin`, `ClinShipment` (tracked `pod_date`), and `Supplier` post/pre_save; renaming tracked fields will silently break the audit trail
-- `processing/models.py` — `QueueContract` and `QueueClin` mirror Contract/Clin fields; a schema change may require parallel updates there
+- `intake/models.py` — `DraftContract` holds the draft payload in its `data` JSON field, and `intake/finalize.py::finalize_draft` maps it onto `Contract`/`Clin`; a schema change may require parallel updates there
 - `dibbs/services/contract_mods.py` (matches DIBBS award mods to `Contract` by normalized contract number)
 
 ### Before changing views
@@ -107,7 +107,7 @@ This file defines safe-edit guidance for AI coding agents and future developers 
 - **PO slot in Options dropdown:** The Options dropdown PO slot is mutually exclusive: only one of 'Generate PO' or 'PO Templates' ever renders for a given company. Do not add a second PO-related item to that menu without removing or adjusting the other.
 - **PO editor vendor/ship-to fields:** These fields are snapshots stored on `PurchaseOrder` — do NOT feed them into the print view or financial logic. The print view uses `po.supplier` FK and `company.po_profile` directly. Snapshot fields exist solely so the editor can surface editable text blocks.
 - **Finance Audit — Payment Activity panel:** The right-hand **Payment Activity** card lists contract-, CLIN-, and shipment-level `PaymentHistory` rows from `payment_activity_queryset(contract)` in `finance_views.py` (Stage 7a). Build rows only through `build_payment_activity`; keep its query count independent of shipment count. `payment_info` is optional and is **not** used to filter the list. Pagination is server-rendered via `?pa_page=N` (50 per page); context keys are `payment_activity_rollup`, `payment_activity_page`, and `payment_activity_total`.
-- **Finance lines visibility:** `ContractFinanceLine`, `FinanceLinePayment`, and `Clin` finance-line aggregates (`finance_lines`, `adjusted_gross`, etc.) must **never** be surfaced in contract management templates, CLIN detail templates, **processing** app templates, or any template outside `contracts/templates/contracts/finance_audit.html` and templates it `{% include %}s`. Admin and backend-only use are fine.
+- **Finance lines visibility:** `ContractFinanceLine`, `FinanceLinePayment`, and `Clin` finance-line aggregates (`finance_lines`, `adjusted_gross`, etc.) must **never** be surfaced in contract management templates, CLIN detail templates, or any template outside `contracts/templates/contracts/finance_audit.html` and templates it `{% include %}s`. Admin and backend-only use are fine.
 - **Finance line API endpoints** (add, list-by-CLIN, log-payment, list-payments, delete, plus partial-shipment list/add and partial add/auto-calc) live in `contracts/views/finance_line_views.py`. They only accept CLIN-scoped and finance-line–scoped identifiers; there is no contract-level finance-line aggregate endpoint. Do not expose finance line JSON or UI outside the finance audit page.
 - **Finance Audit CLIN vs partial finance lines:** When querying finance lines for the CLIN-level Finance pill or `get_finance_lines`, always filter `partial__isnull=True`. Never show partial-scoped finance lines in the CLIN accordion. When querying for a partial Finance pill or partial APIs, always filter `partial=<that ClinShipment>`. `refreshFinanceLinesForClin()` refreshes CLIN-level lines only; `refreshPartialFinanceLines()` refreshes partial-level lines only — never call them interchangeably. The Add Partial modal reloads the page on success (v1); do not rely on dynamic insertion of new partial rows in JS.
 - Finance Audit `supplier_groups` is built in `get_context_data` via `build_finance_audit_supplier_groups()`. Main supplier (from CLINs) always first. Charges with no supplier fold into main group silently. Do not add an "Unassigned" group.
@@ -147,7 +147,7 @@ This file defines safe-edit guidance for AI coding agents and future developers 
 - **Payment data repairs go through `reconcile_shipment_payments`; never fix payment data with ad-hoc SQL.** The command never auto-resolves a MANUAL row; extend it rather than hand-editing ledger rows. `set_shipment_payment_total`'s `payment_info` / `payment_date` kwargs are keyword-only with Stage 7a defaults; keep them that way.
 - **`payment_history_api` POST add path is atomic (Stage 6):** the ledger row create, the entity total write, and the CLIN rollup run inside one `transaction.atomic()`. The CLIN Paid / Customer Pay guard (HTTP 400 when the CLIN has shipments) calls `transaction.set_rollback(True)` before returning. Keep new writes in that path inside the block. `ClinShipmentAdmin` money fields (`paid_amount`, `wawf_payment`, `quote_value`, `item_value`) are read-only; do not make them editable.
 - **`ClinShipments.addNewShipment()`** is retired as a user entry point. Do not call it or wire new UI to it. The CLIN detail **Manage shipments** button (formerly Add New Shipment) opens the shipments popup list with no `?add=1`; the popup still supports `?add=1`. The function stays in `clin_shipments.js`. Do not delete it in this stage.
-- NSN and Supplier modals for the CLIN form are in `contracts/templates/contracts/modals/supplier_modal.html` and `nsn_modal.html`. The NSN modal includes a collapsed **+ Add new NSN** panel (`#nsn-create-wrap` / `#nsn-create-panel`, toggle `data-nsn-create-toggle`) that POSTs JSON to `contracts:api_nsn_create` (`/contracts/api/nsn/create/`). The modal JS (`openSupplierModal`, `openNsnModal`, `applyNsnSelection`, search/pagination helpers, inline-create submit, and clear handlers) is defined in `clin_form.html`'s `extra_scripts` block. Element IDs `id_nsn`, `nsn_display`, `id_supplier`, and `supplier_display` are referenced by both the modal result wiring and the form — do not rename them without updating the script and modal templates together. `create_nsn` in `contracts/views/api_views.py` is a live endpoint (also called by `processing/static/processing/js/nsn_modal.js` with the legacy `{nsn, description}` payload key) — keep accepting both `nsn_code` and `nsn`. Dedupes on `nsn_normalized` when that value is non-empty.
+- NSN and Supplier modals for the CLIN form are in `contracts/templates/contracts/modals/supplier_modal.html` and `nsn_modal.html`. The NSN modal includes a collapsed **+ Add new NSN** panel (`#nsn-create-wrap` / `#nsn-create-panel`, toggle `data-nsn-create-toggle`) that POSTs JSON to `contracts:api_nsn_create` (`/contracts/api/nsn/create/`). The modal JS (`openSupplierModal`, `openNsnModal`, `applyNsnSelection`, search/pagination helpers, inline-create submit, and clear handlers) is defined in `clin_form.html`'s `extra_scripts` block. Element IDs `id_nsn`, `nsn_display`, `id_supplier`, and `supplier_display` are referenced by both the modal result wiring and the form — do not rename them without updating the script and modal templates together. `create_nsn` in `contracts/views/api_views.py` is a live endpoint (it also accepts the legacy `{nsn, description}` payload key) — keep accepting both `nsn_code` and `nsn`. Dedupes on `nsn_normalized` when that value is non-empty.
 - **`clin_copy_defaults` endpoint (GET `/contracts/api/clin/<id>/copy-defaults/`):** Returns safe-to-copy defaults from an existing CLIN. Company-scoped. Never returns `item_number`, `item_type`, `order_qty`, `item_value`, `quote_value`, or any payment fields. The four supplier/NSN targets (`#id_supplier`, `#supplier_display`, `#id_nsn`, `#nsn_display`) are set directly by JS — the modal pickers (`openSupplierModal`, `openNsnModal`) are NOT invoked during a copy-from apply. `clin_po_num` is also returned and set on `#id_clin_po_num`. Both `po_number` and `clin_po_num` are copied. Match button state is managed by `updateMatchButtonState('nsn'|'supplier')` — call it after any change to `#id_nsn` or `#id_supplier` hidden inputs, including modal select, copy-from apply, and clear. Do not add Bootstrap Icons to `clin_form.html` — use inline SVG only.
 - JS files in `contracts/static/contracts/js/` are tightly bound to specific template IDs and form names; changing template element IDs or form field names breaks the JS
 - **CSS architecture — no Tailwind:** This project does not use Tailwind in any form. Styling is Bootstrap 5 plus the project's own three-file CSS system. When editing templates:
@@ -182,7 +182,7 @@ This file defines safe-edit guidance for AI coding agents and future developers 
 
 **Matching / lookup patterns (external contract numbers):** When matching externally sourced contract numbers against the STATZ database, normalize both sides using `strip_contract_number_dashes()` from `contracts/services/dfas_matcher.py` and `_norm_qs()` for the ORM-annotated queryset side. Do not use raw string equality on `contract_number` fields when the source is outside STATZ (for example DFAS CSVs, other imports, or external API feeds).
 
-**Contract numbers are not DLA-only.** The PIID validators in `contracts/services/contract_number.py`, `contracts/services/dfas_matcher.py`, and `processing/services/contract_utils.py` accept any 6-character activity code — `SPE*` (DLA), `W912PB` (Army), `STATZ1` (STATZ internal / COTS), and so on. Do not reintroduce an `SPE`-anchored pattern: it silently made W912PB numbers unusable as match keys and rejected STATZ1 numbers that `_CONTRACT_TYPE_MAP` already documented. The shape that *is* enforced is 6 alphanumeric + 2-digit fiscal year + 1 letter instrument type + 4 alphanumeric serial (optionally + `P` and 5 digits for a DO call number). `contracts.tests.test_contract_number.NonDlaContractNumberTests` guards this.
+**Contract numbers are not DLA-only.** The PIID validators in `contracts/services/contract_number.py`, `contracts/services/dfas_matcher.py` accept any 6-character activity code — `SPE*` (DLA), `W912PB` (Army), `STATZ1` (STATZ internal / COTS), and so on. Do not reintroduce an `SPE`-anchored pattern: it silently made W912PB numbers unusable as match keys and rejected STATZ1 numbers that `_CONTRACT_TYPE_MAP` already documented. The shape that *is* enforced is 6 alphanumeric + 2-digit fiscal year + 1 letter instrument type + 4 alphanumeric serial (optionally + `P` and 5 digits for a DO call number). `contracts.tests.test_contract_number.NonDlaContractNumberTests` guards this.
 
 **Forms own validation, but views own object creation.** `ClinForm` intentionally strips NSN/Supplier errors because the view handles those objects separately. Do not move that responsibility without updating both sides.
 
@@ -202,7 +202,7 @@ This file defines safe-edit guidance for AI coding agents and future developers 
 
 ### Adding a field to `Contract`
 - `contracts/models.py` + new migration
-- `processing/models.py` `QueueContract` / `ProcessContract` and finalization mapping if the field is part of import or staging edit
+- `intake/finalize.py` finalization mapping (and `intake/models.py` `DraftContract` `data` keys) if the field is part of an import or draft edit
 - `contracts/views/contract_views.py` (management/detail context; Transactions modal wiring in templates/JS when the field is user-editable)
 - `contracts/templates/contracts/contract_management.html`, `contract_detail.html`
 - `contracts/views/contract_log_views.py` (if it should appear in exports)
@@ -214,7 +214,7 @@ This file defines safe-edit guidance for AI coding agents and future developers 
 - `contracts/views/clin_views.py`, `api_views.py` (update-field API)
 - `contracts/templates/contracts/clin_form.html` (create flow only) and `clin_detail.html` (read-only display with Transaction edit buttons on labels for tracked fields)
 - `contracts/views/contract_log_views.py` (if exported)
-- `processing/models.py` `QueueClin` (if imported)
+- `intake/finalize.py` CLIN mapping (`_draft_clin_to_payload`) if the field is imported or edited on a draft
 - `transactions` app tracked-fields list (if auditable)
 - **`pod_complete` exception:** do not add it to `ClinForm` or `clin_form.html`. The only writers are `clin_pod_complete_api` and the auto-uncheck in `_sync_clin_ship_fields`. Status comes only from `compute_pod_status`.
 
@@ -238,7 +238,7 @@ This file defines safe-edit guidance for AI coding agents and future developers 
 ### Changing supplier display in contracts
 - `contracts/views/supplier_views.py`
 - `suppliers/models.py` (source model — read-only from contracts)
-- `contracts/templates/contracts/supplier_detail.html`, `supplier_list.html`
+- `templates/suppliers/supplier_detail.html`, `templates/suppliers/supplier_list.html`
 - **Supplier flag display rule:** When rendering a supplier name anywhere in the contracts app, check `supplier.probation` and `supplier.conditional`. Apply `.supplier-flag-probation` if probation is true (takes priority). Apply `.supplier-flag-conditional` if conditional is true and probation is false. Plain text if neither. Do not add inline styles — use these CSS classes only.
 
 ### Dynamic Contract Tracker — API inventory (`contracts/views/dynamic_tracker_views.py`, `contracts/urls.py`)
@@ -391,7 +391,7 @@ NSN search is dash-agnostic. `get_select_options` in `contracts/views/api_views.
 ### Apps that depend on this app:
 | App | How it depends |
 |-----|---------------|
-| `processing` | `QueueContract`/`QueueClin` map fields to `Contract`/`Clin`; matching engine creates live `Contract`/`Clin` rows |
+| `intake` | `intake/finalize.py::finalize_draft` maps a `DraftContract` onto live `Contract`/`Clin` rows |
 | `transactions` | Registers pre/post_save signals on `Contract` and `Clin`; reads a list of tracked field names — **renaming any tracked field on these models silently drops audit history** |
 | `dibbs` | `DibbsAwardMod.matched_contract` FK; `contract_mods.mods_for_contract` feeds the Modifications card; `CompanyCAGE.company` FK to `Company` |
 | `suppliers` | Some supplier URL patterns may reverse into contracts URLs |
@@ -424,7 +424,7 @@ Fields on `Contract` and `Clin` that appear to be tracked include: `contract_num
 ## 8. Model and Schema Change Rules
 
 - **ContractPackaging financial fields:** `quote_amount` and `amount_paid` are updated via `PaymentHistory` rows (entity_type `contract_packaging`, payment types `packaging_quote` / `packaging_paid`). The write-back from `new_total` after a payment delete must also update the stored field. `invoice_number` and `payment_date` are updated via `update_packaging_finance`. `packhouse` and `notes` are updated via `update_packaging_details`. Do not add direct form-POST edit paths for the financial fields — they must go through PaymentHistory to preserve the audit ledger. Note that `ContentType.objects.get_for_model(ContractPackaging).model` returns `'contractpackaging'` (no underscore); the URL/JS-facing `entity_type` is `'contract_packaging'` (with underscore). Keep both forms in sync in `payment_history_views.py`.
-- **Before renaming any `Contract` or `Clin` field:** search `transactions/` (signals, TRACKED_FIELDS), `processing/` (QueueContract/QueueClin field mapping), `dibbs/services/contract_mods.py`, and all `contracts/views/*.py` for string references to the field name.
+- **Before renaming any `Contract` or `Clin` field:** search `transactions/` (signals, TRACKED_FIELDS), `intake/` (`finalize.py` field mapping, `DraftContract.data` keys), `dibbs/services/contract_mods.py`, and all `contracts/views/*.py` for string references to the field name.
 - **`Nsn` FK on `Clin` uses `PROTECT`.** You cannot delete an `Nsn` that has CLINs. Any migration that changes this behavior will affect `products` app.
 - **`Company` FK on most models uses `PROTECT`.** Deleting a `Company` will fail if any Contract, Clin, Note, Reminder, or GovAction exists for it. This is intentional.
 - **Generic relations on `Note` and `PaymentHistory`** (`content_type` + `object_id`) are stable. Do not add direct FKs. If adding a new attachable model, follow the existing `ContentType` pattern.
@@ -442,7 +442,7 @@ Fields on `Contract` and `Clin` that appear to be tracked include: `contract_num
 - **`openShipmentsModal(clinId)`** on `contract_management.html` opens the read-only shipments modal and loads HTML from `GET /contracts/api/shipments/<clin_id>/?mode=detail`. If the CLIN card markup or the JavaScript that rebuilds the card (e.g. `fetchClinDetails`) is refactored, keep the **Shipments** button and its `onclick="openShipmentsModal(...)"` in sync with the server-rendered CLIN card (including `id="cd-shipments-btn"` on the initial SSR button when applicable).
 - **HTMX partial views** (notes, shipments, splits, payment history) return HTML fragments. These views have an implicit contract with the frontend: the element IDs and `hx-target` selectors in templates must match. Changing response structure without updating `hx-target` references breaks the UI silently.
 - **`contract_base.html`** (inferred from `contracts/templates/contracts/`) may serve as a base template for other templates in this app. Changing its block structure requires updating all child templates.
-- **`clin_shipments.js`, `contract_splits.js`, `note_modal.js`, `supplier_modal.js`** reference DOM element IDs and form field `name` attributes. If you rename form fields or template element IDs, update these JS files.
+- **`clin_shipments.js`, `contract_splits.js`, `note_modal.js`** reference DOM element IDs and form field `name` attributes. If you rename form fields or template element IDs, update these JS files.
 - **`note_modal.js`:** The save handler is bound once on `DOMContentLoaded`. If duplicate POSTs to `note/add/` or `note/update/` reappear, check `base_template.html` and especially `contract_base.html` for duplicated `{% block %}` names in the inheritance chain (nested `{% block extra_js %}`) before assuming a bug in the JavaScript.
 - **Note views and Django messages:** Do not call `messages.success()` before the AJAX branch check in note views. AJAX callers never consume Django messages (no redirect), so they persist as sticky banners on the next full page load. Pattern: check the `X-Requested-With: XMLHttpRequest` header first, return `JsonResponse` for AJAX; only call `messages.success()` in the non-AJAX `else` branch before `HttpResponseRedirect` / `redirect`.
 - **Note modal reminders:** `reminder_text` is set in JavaScript to the **final** note body after client-side timestamp / “Add to Note” merge (`note_modal.js` and the notes popup inline save). The main modal uses `id_note_addition` + `id_note` in edit mode; add mode hides the addition box. Timestamp format: `--- MM/DD/YYYY HH:MM AM/PM ---`. The notes popup edit modal (`notes_popup_edit_modal.html`) mirrors the same behavior. Do not reintroduce a separate reminder-body textarea that could diverge from saved note text without updating those POST lines.
@@ -528,7 +528,7 @@ Partner Commission Reconciliation matching normalizes contract numbers using `st
 - Log in as a user without an active company and confirm company-scoped views return `PermissionDenied`
 
 **Cross-app smoke test after Contract/Clin schema changes:**
-- Open the `processing` admin or queue view and verify QueueContract/QueueClin display without errors
+- Open the `intake` draft queue (`/intake/`) and verify `DraftContract` rows display without errors
 - Check `transactions` audit log for recent records to confirm signals still fire
 
 ---
@@ -581,7 +581,7 @@ Partner Commission Reconciliation matching normalizes contract numbers using `st
 
 9. **Breaking the `ClinForm.clean()` auto-calculation.** `item_value` and `quote_value` are not always entered by users; they are derived. If `clean()` fails, these fields silently remain zero and financial reporting is wrong.
 
-10. **Changing URL pattern names without searching templates.** There are ~90 named URLs. `{% url 'contracts:...' %}` is used throughout `contracts/templates/contracts/` and possibly in `dibbs`, `processing`, and `suppliers` templates.
+10. **Changing URL pattern names without searching templates.** There are ~90 named URLs. `{% url 'contracts:...' %}` is used throughout `contracts/templates/contracts/` and possibly in `dibbs` and `suppliers` templates.
 
 11. **PO Acknowledgement Letter** — views live in `acknowledgment_views.py` only (single-e spelling). Do not recreate `acknowledgement_letter_views.py` (double-e) or legacy full-page routes.
 
@@ -630,12 +630,12 @@ Partner Commission Reconciliation matching normalizes contract numbers using `st
    - `grep -r "contracts:" --include="*.html"` for URL reversals
    - `grep -r "from contracts" --include="*.py"` for cross-app imports
 4. **Check `transactions/`** if touching `Contract` or `Clin` fields.
-5. **Check `processing/`** if touching fields that appear in the import/queue pipeline.
+5. **Check `intake/`** if touching fields that appear in the import or draft pipeline.
 6. **Make minimal, scoped changes.** Avoid touching unrelated code in the same edit.
 7. **Update all coupled files** (model + migration + form + template + admin + exports if relevant).
 8. **Run migrations check:** `python manage.py makemigrations --check`
 9. **Manually verify** the contract management page, CLIN form, and folder tracking load without errors.
-10. **Verify cross-app:** open `processing` queue and `transactions` log to confirm they still function.
+10. **Verify cross-app:** open the `intake` draft queue and `transactions` log to confirm they still function.
 
 ---
 
@@ -657,7 +657,7 @@ Partner Commission Reconciliation matching normalizes contract numbers using `st
 
 ### Main cross-app dependencies
 - `transactions` app: audit signals on `Contract`/`Clin` saves
-- `processing` app: `QueueContract`/`QueueClin` mirror Contract/Clin schema
+- `intake` app: `DraftContract` payload and `intake/finalize.py` mapping feed the Contract/Clin schema
 - `dibbs` app: award-mod matching reads `contracts_contract`; the Modifications card acknowledges via `dibbs:acknowledge_contract_mod`
 - `suppliers` app: `Supplier` model FKed from `Clin`
 - `products` app: `Nsn` model FKed from `Clin` (PROTECT)
@@ -670,7 +670,7 @@ Partner Commission Reconciliation matching normalizes contract numbers using `st
 - Export endpoints (no public access)
 
 ### Riskiest edit types
-- Renaming `Contract`/`Clin` fields (breaks `transactions` signals, `processing` queue, exports)
+- Renaming `Contract`/`Clin` fields (breaks `transactions` signals, `intake` finalize mapping, exports)
 - Changing `FolderTracking.stack` choice values (stranded DB data)
 - Weakening or removing `ActiveCompanyQuerysetMixin` (data leak)
 - Using `queryset.update()` on `Contract`/`Clin` (skips audit trail)

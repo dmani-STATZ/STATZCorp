@@ -1,5 +1,5 @@
 # AGENTS_transactions.md — `transactions` app
-> **Cross-app work?** Read `PROJECT_CONTEXT.md` first — it maps every app's ownership, shared infrastructure, and cross-boundary change rules for all 13 apps.
+> **Cross-app work?** Read `PROJECT_CONTEXT.md` first — it maps every app's ownership, shared infrastructure, and cross-boundary change rules for all 17 apps.
 
 Read `transactions/CONTEXT_transactions.md` first for domain overview. This file focuses on safe-edit mechanics and failure modes.
 
@@ -45,13 +45,13 @@ This is a **glue/audit app** — thin in domain logic, but structurally fragile 
 - `transactions/templates/transactions/partials/transaction_edit.html` — the edit partial is injected via `innerHTML`; its form field names must stay aligned with `EditFieldForm`, while `transaction_modal.html` owns the submit handler
 
 ### Before changing views or URLs
-- `transactions/urls.py` — all four URL names: `transaction_list`, `transaction_detail`, `transaction_edit_field`, `field_info`
+- `transactions/urls.py` — all four URL names: `transaction_list`, `transaction_detail`, `transaction_edit_field`, `fk_search`
 - `transactions/templates/transactions/transaction_modal.html` — hardcodes URL patterns using `fetch` calls; no Django `{% url %}` tags — path strings must match
 - `templates/suppliers/supplier_detail.html` — calls `openTransactionsEditModal(supplier_content_type_id, supplier.id, 'field_name')` for ~15 fields
 - `contracts/templates/contracts/contract_management.html` — calls `openTransactionsEditModal(contract_content_type_id, contract.id, 'field_name')` for Contract fields
 
 ### Before changing middleware
-- `STATZWeb/settings.py:98` — `TransactionUserMiddleware` placement in `MIDDLEWARE` (must be after authentication middleware)
+- `STATZWeb/settings.py:124` — `TransactionUserMiddleware` placement in `MIDDLEWARE` (must be after authentication middleware)
 - `transactions/middleware.py` — contextvar lifecycle: user set on request entry, cleared in `finally` block along with `clear_old_state()`
 - `transactions/signals.py` — `get_current_user()` and `clear_old_state()` are imported from middleware
 
@@ -148,7 +148,7 @@ This is a **glue/audit app** — thin in domain logic, but structurally fragile 
 ## 9. View / URL / Template Change Rules
 
 - URL names are in the `transactions` namespace. The modal JavaScript does **not** use Django `{% url %}` — it builds paths from a hardcoded prefix. If the URL prefix changes in root `urls.py`, update the JS fetch paths in `transaction_modal.html` too.
-- The four URL names are: `transactions:transaction_list`, `transactions:transaction_detail`, `transactions:transaction_edit_field`, `transactions:field_info`. Search for these strings if renaming.
+- The four URL names are: `transactions:transaction_list`, `transactions:transaction_detail`, `transactions:transaction_edit_field`, `transactions:fk_search`. Search for these strings if renaming.
 - `transaction_modal.html` is a shared partial included by `supplier_detail.html`, `contract_management.html`, and `clin_detail.html`. Changes to its API (function signatures, global names, callback contracts) break callers.
 - `window.onTransactionSaved` is the callback hook used by `supplier_detail.html` to refresh displayed values after a successful edit. Do not rename this without updating both caller templates.
 - The partial templates (`transaction_list.html`, `transaction_detail.html`, `transaction_edit.html`) are injected into the modal via `innerHTML`. They must not rely on page-level scripts or styles that aren't available inside a modal overlay.
@@ -239,7 +239,7 @@ There are **no automated tests** in this app. After any edit, verify manually:
 
 **Main coupled areas:** `TRACKED` ↔ `store_old_state` branches; `field_types` ↔ `forms` ↔ `utils` ↔ `transaction_edit.html`; modal JS ↔ URL paths ↔ caller templates.
 
-**Main URLs:** `transactions:transaction_list`, `transactions:transaction_detail`, `transactions:transaction_edit_field`, `transactions:field_info`, `transactions:fk_search`.
+**Main URLs:** `transactions:transaction_list`, `transactions:transaction_detail`, `transactions:transaction_edit_field`, `transactions:fk_search`.
 
 **Main cross-app dependencies:** `contracts.models.Contract`, `contracts.models.Clin`, `suppliers.models.Supplier` (imported in signals); `templates/suppliers/supplier_detail.html` and `contracts/templates/contracts/contract_management.html` (call modal helpers).
 

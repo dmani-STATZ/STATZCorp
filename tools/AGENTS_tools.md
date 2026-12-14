@@ -23,7 +23,7 @@ This file tells a coding agent how to modify the `tools` app safely. It identifi
 - Scan Inbox Graph credentials — uses project-wide **`GRAPH_MAIL_*`** settings (same app registration as RFQ mail); do not duplicate token logic in the command.
 - Contract folder persistence — Scan Inbox **never** writes `Contract.files_url`, `sharepoint_drive_item_id`, or any other contracts data.
 - Authentication — delegates entirely to `@login_required` from Django's `auth` framework
-- Global navigation — the "PDF Merger" nav link lives in `templates/base_template.html:317`, outside this app
+- Global navigation — the "PDF Merger" nav link lives in `templates/base_template.html:259`, outside this app
 - **`ScanFilingLog`** only (append-only audit); PDF merge UI has no models
 
 This is a **self-contained utility app**. It is thin in structure but non-trivial in its inline JavaScript and binary-handling logic.
@@ -44,7 +44,7 @@ This is a **self-contained utility app**. It is thin in structure but non-trivia
 
 **Before changing `urls.py`:**
 - Check `templates/tools/pdf_merger.html` for all three `{% url 'tools:...' %}` references
-- Check `templates/base_template.html:317` for `{% url 'tools:index' %}` — this is the only external reference to this app's URLs and it lives in the global nav template
+- Check `templates/base_template.html:259` for `{% url 'tools:index' %}` (`:260` links `tools:scan_inbox`) — these are the only external references to this app's URLs and they live in the global nav template
 
 **Before touching encryption or `pypdf` API:**
 - Read the `reader.decrypt("")` pattern used identically in all three POST views — changes must be applied consistently
@@ -85,7 +85,7 @@ This is a **self-contained utility app**. It is thin in structure but non-trivia
 - `pypdf` (pinned in `requirements.txt` as `pypdf>=6.13.3`) — PDF read/write. Shrink PDF also depends on `pypdfium2==5.13.0` and Pillow (`pillow>=12.2.0`). API changes on upgrade will break views.
 
 **Other apps that depend on this app:**
-- `templates/base_template.html` line 317 contains `{% url 'tools:index' %}` — this is the global nav reference. Renaming or removing the `index` URL name breaks the navigation for the entire site.
+- `templates/base_template.html` line 259 contains `{% url 'tools:index' %}` (line 260 links `tools:scan_inbox`) — this is the global nav reference. Renaming or removing the `index` URL name breaks the navigation for the entire site.
 - No other app imports from `tools`, uses its models, or reverses its URLs (confirmed by repo search)
 
 **Key constraint:** The only cross-app surface is the `tools:index` URL name referenced in the shared nav. Treat it as load-bearing.
@@ -105,7 +105,7 @@ This is a **self-contained utility app**. It is thin in structure but non-trivia
 
 ## 8. Model and Schema Change Rules
 
-**No models exist in this app.** `tools/models.py` is empty. There are no migrations except `__init__.py`. There is no persistent data.
+**One model exists: `ScanFilingLog`** (append-only Scan Inbox filing audit; `db_table = "tools_scan_filing_log"`), created in `0001_initial.py`; `0002_scanfilinglog_idiq_contract.py` adds an optional `idiq_contract` FK. The PDF utilities keep no data.
 
 Do not add models to this app without a deliberate architectural decision. If a model is added:
 - Create and apply a migration
@@ -171,11 +171,11 @@ If tests are added, place them in `tools/tests.py` and target `merge_pdfs`, `del
 
 ## 13. Known Footguns
 
-- **Renaming `tools:index` breaks global nav.** `base_template.html:317` references it. A URL rename that passes local tests will still break site-wide navigation silently.
+- **Renaming `tools:index` breaks global nav.** `base_template.html:259` references it. A URL rename that passes local tests will still break site-wide navigation silently.
 - **Limit constants duplicated in front-end.** `MAX_FILES=20`, `MAX_FILE_SIZE_BYTES=25MB`, `MAX_TOTAL_SIZE_BYTES=100MB` appear in both `views.py` and the template's descriptive text. Changing one without the other creates misleading UX (e.g., the UI says "25 MB each" but the server now rejects at 10 MB).
 - **`_parse_page_ranges` ValueError contract.** Both `delete_pages` and `split_pdf` rely on catching `ValueError` from this function. If you refactor it to return `None` or log errors instead, both callers silently pass invalid ranges through.
 - **`split_pdf` re-parses the range string.** The view calls `_parse_page_ranges` once for validation, then re-parses the raw string a second time with a manual loop to build `parts`. These two parsing passes must stay consistent — a divergence causes silent wrong-page splits.
-- **`pypdf` version pinned at 6.7.1.** The `PdfReader`, `PdfWriter`, `PdfReadError`, and `reader.decrypt` API surface are pinned. Upgrading `pypdf` requires re-validating all three views against the new API.
+- **`pypdf` is pinned at `>=6.13.3` in `requirements.txt`.** The `PdfReader`, `PdfWriter`, `PdfReadError`, and `reader.decrypt` API surface are pinned. Upgrading `pypdf` requires re-validating all three views against the new API.
 - **No MIME sniffing.** Only `.endswith(".pdf")` (case-insensitive) is checked. A renamed non-PDF file can pass validation and cause `PdfReadError`. The current error handling catches this, but it's worth knowing the gate is shallow.
 - **Inline JS has no unit tests.** UI behavior (drag-drop, reorder, preview, CSRF, blob download) is entirely in the template script block with no coverage. Fill PDF's server path is covered by `tools/tests/test_pdf_fill.py`; the page script is not.
 - **`.mjs` must serve as `text/javascript`**, or the Fill PDF module import fails silently with a MIME error in the console.

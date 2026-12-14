@@ -1,5 +1,5 @@
 # AGENTS_users.md — `users` app
-> **Cross-app work?** Read `PROJECT_CONTEXT.md` first — it maps every app's ownership, shared infrastructure, and cross-boundary change rules for all 13 apps.
+> **Cross-app work?** Read `PROJECT_CONTEXT.md` first — it maps every app's ownership, shared infrastructure, and cross-boundary change rules for all 17 apps.
 
 ## 1. Purpose of This File
 
@@ -19,7 +19,7 @@ The `users` app is the **central identity, authentication, permissions, and work
 - Release notes (`ReleaseNote`, `ReleaseNoteAcknowledgement`) and the `import_release_notes` command
 - Portal dashboard APIs (sections, resources, events, tasks, micro-breaks)
 - Calendar and scheduling models (events, recurrences, attendance, NLP scheduling)
-- Two middleware classes (`LoginRequiredMiddleware`, `ActiveCompanyMiddleware`)
+- `ActiveCompanyMiddleware` (the login gate, `LoginRequiredMiddleware`, lives in `STATZWeb/middleware.py`)
 - Three global context processors (preferences, messages, active company)
 
 It does **not** own:
@@ -52,7 +52,7 @@ This app is **core infrastructure**. Changes here can break authentication, acce
 - Password forms (`PasswordChangeForm`, `PasswordSetForm`, `OAuthPasswordSetForm`) all enforce a minimum password length in Python — do not remove these checks
 
 ### Before changing middleware
-- Read `users/middleware.py` completely — `LoginRequiredMiddleware` controls access to every app route
+- Read `users/middleware.py` (active company) and `STATZWeb/middleware.py` (login gate) completely — `LoginRequiredMiddleware` controls access to every app route
 - Understand the public URL bypass list (`/users/login/`, `/users/microsoft/*`, etc.) before adding to it. The list lives in `STATZWeb/middleware.py` (`LoginRequiredMiddleware.public_urls`). Server-to-server HMAC APIs on it: `/api/supplier-portal/` and `/api/inventory/v1/` (entries ending in `/` are prefix matches; keep them that narrow).
 - `ActiveCompanyMiddleware` resolves the active company from settings → session → membership → default; understand the fallback chain before touching it
 
@@ -196,7 +196,7 @@ This app is **core infrastructure**. Changes here can break authentication, acce
 
 ## 12. Testing and Verification Expectations
 
-**Current state:** `users/tests.py` is a stub with no actual tests. No meaningful automated coverage exists for this app.
+**Current state:** `users/tests.py` holds `PortalPageTests` (four page-render smoke tests). `users/test_user_access.py` holds `UserAccessTests` (22 tests over the access gate: anonymous redirect, non-superuser denial, grant and revoke, disable and reactivate, Microsoft sign-in provisioning, settings list and create, training-entry and certificate-download rights). Neither file runs app-wide coverage; there is no coverage test for the calendar sync or the portal APIs.
 
 **Practical verification after edits:**
 
@@ -281,7 +281,7 @@ This app is **core infrastructure**. Changes here can break authentication, acce
 
 ### Primary files to inspect first
 - `users/models.py` — all data models
-- `users/middleware.py` — `LoginRequiredMiddleware`, `ActiveCompanyMiddleware`
+- `users/middleware.py` — `ActiveCompanyMiddleware`; `STATZWeb/middleware.py` — `LoginRequiredMiddleware`
 - `users/views.py` — 40+ endpoints
 - `users/urls.py` — all URL names
 - `users/azure_auth.py` + `users/ms_views.py` — Microsoft auth

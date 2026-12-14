@@ -133,6 +133,11 @@ with no row the app is fail-open (same as `sales` was).
 - `0003_drop_sales_workflow_columns` — drops `bucket`, `bucket_assigned_by`,
   `hubzone_requested_by`, `match_count`, review-claim and research-flag columns
   from `dibbs_solicitation`; renames the four legacy tables.
+- `0004_dibbsawardmod_notified_at` — `DibbsAwardMod.notified_at` (NULL = the new-mod
+  email is not sent, or the send failed).
+- `0005_seed_contract_admin_group` — creates the "Contract Administrators" group
+  (initial members user ids 6 and 7), the fallback recipient list for new-mod
+  emails when a contract has no reviewer.
 
 ## 11. Known Gaps
 1. `Solicitation.status` should be dropped once `usp_process_award_staging` stops

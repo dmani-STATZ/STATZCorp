@@ -14,7 +14,7 @@ The app stores report library items, immutable versions, sharing state, and requ
 - Classification: feature app integrating report workflow, SQL execution safety, and Anthropic-backed SQL generation
 
 ## 3. High-Level Responsibilities
-- Manage six-model architecture: `ReportDraft`, `ReportRequest`, `Report`, `ReportVersion`, `ReportShare` plus version lifecycle metadata.
+- Manage the five-model architecture: `ReportDraft`, `ReportRequest`, `Report`, `ReportVersion`, `ReportShare`.
 - Provide user hub (`reports:hub`) showing personal reports, company reports, shared reports, and open requests.
 - Provide superuser queue workflow for request triage, SQL preview, and version publishing.
 - Provide `is_staff` prototype builder flow for draft creation, iteration, promotion, and discard.
@@ -22,7 +22,7 @@ The app stores report library items, immutable versions, sharing state, and requ
 - Generate SQL/title/tags JSON using Claude Haiku 5.5 (`CLAUDE_HAIKU_MODEL` from `core/anthropic_client.py`, the only place model IDs live) with schema context from `contracts.utils.contracts_schema.generate_db_schema_snapshot()`.
 
 ## 4. Key Files and What They Do
-- `reports/models.py`: six persistence models with UUID PKs and workflow relations.
+- `reports/models.py`: five persistence models with UUID PKs and workflow relations.
   - `ReportDraft`: temporary AI prototype workspace for staff builders.
   - `ReportRequest`: ticket model for requested reports and change requests.
   - `Report`: library object with visibility/source/branch lineage.
@@ -77,6 +77,7 @@ All templates are production-quality Bootstrap 5 (Spacelab theme) UIs. No placeh
 - `draft_builder.html` — Focused single-input page for `is_staff` prototype builder. Centered card, prominent textarea, Generate Report btn-primary btn-lg.
 - `draft_iterate.html` — Two-column builder workspace (60/40 split). Left: SQL display (readonly monospace textarea), tags, suggested title, preview results table. Right: collapsible original prompt, feedback form, iteration counter. Full-width bottom action row: Save to My Reports / Discard / Back.
 - `share_report.html` — Dedicated share page. Report summary card at top. Share form with native `<select>` for recipient and `can_branch` checkbox. Existing shares list with Revoke button. Each existing share renders a POST form targeting {% url 'reports:revoke_share' share_pk=share.id %}. The view is fully implemented: ownership check, share.delete(), success message, redirect back to reports:share_report.
+- `admin_report_editor.html` — Superuser direct report browser and editor; lists reports and edits title, tags and SQL through `AdminReportEditForm`, saving a new `ReportVersion`.
 
 ## 8. Admin / Staff Functionality
 - Superusers manage request queue and publish versions.
@@ -118,6 +119,7 @@ All templates are production-quality Bootstrap 5 (Spacelab theme) UIs. No placeh
 | `reports:request_change` | `/reports/change/<uuid:pk>/` | Submit change request |
 | `reports:promote_to_company` | `/reports/promote/<uuid:pk>/` | Promote personal report to company |
 | `reports:share_report` | `/reports/share/<uuid:pk>/` | Share report with another user |
+| `reports:revoke_share` | `/reports/share/<uuid:share_pk>/revoke/` | Revoke a share (POST) |
 | `reports:admin_queue` | `/reports/admin/` | Superuser request queue |
 | `reports:admin_save_version` | `/reports/admin/save/<uuid:pk>/` | Save report version and complete request |
 | `reports:admin_preview_sql` | `/reports/admin/preview/<uuid:pk>/` | SQL preview for selected request (full page, legacy) |
@@ -147,7 +149,7 @@ All templates are production-quality Bootstrap 5 (Spacelab theme) UIs. No placeh
 No background task framework in this app. AI calls are synchronous request/response.
 
 ## 15. Testing Coverage
-Automated coverage is minimal; manual verification required for:
+There is no automated coverage (`tests.py` is the empty Django placeholder); manual verification required for:
 - user request flow
 - admin queue + version save + preview
 - run/export access checks
