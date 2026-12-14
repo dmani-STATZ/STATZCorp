@@ -78,17 +78,17 @@
         </div>
         <span class="quote-phase-label">Research</span>
       </div>
-      {% if request.user.is_superuser %}
       <span class="quote-phase-sep" aria-hidden="true">|</span>
       <div class="quote-phase">
         <div class="quote-phase-links">
           <a href="{% url 'quote:agent' %}"
              class="app-subnav-link {% if section == 'agent' %}active{% endif %}">Agent</a>
+          {% if request.user.is_superuser %}
           <a href="{% url 'quote:settings' %}"
              class="app-subnav-link {% if section == 'settings' %}active{% endif %}">Settings</a>
+          {% endif %}
         </div>
       </div>
-      {% endif %}
     </div>
   </nav>
 

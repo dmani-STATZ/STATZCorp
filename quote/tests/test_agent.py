@@ -353,14 +353,77 @@ class ViewTests(AgentBase):
         agent.run_once()
         self.p = self.proposal(self.email)
 
-    def test_quotes_users_who_are_not_superusers_get_403(self):
+    def test_quotes_users_see_the_agent_tab_but_not_settings(self):
         self.client.force_login(self.rep)
-        self.assertEqual(self.client.get(reverse('quote:agent')).status_code, 403)
+        page = self.client.get(reverse('quote:dashboard'))
+        self.assertContains(page, f'href="{reverse("quote:agent")}"')
+        self.assertNotContains(page, f'href="{reverse("quote:settings")}"')
+
+    def test_quotes_users_can_review_rate_and_export(self):
+        self.client.force_login(self.rep)
+        page = self.client.get(reverse('quote:agent') + '?days=30')
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, 'The agent is working')
+        self.assertNotContains(page, reverse('quote:agent_toggle'))
+        self.assertNotContains(page, 'Turn the agent off')
+        self.assertNotContains(page, '<script>alert(1)</script>')
+        drawer = self.client.get(reverse('quote:agent_proposal', args=[self.p.pk]))
+        self.assertEqual(drawer.status_code, 200)
+        self.assertNotContains(drawer, '<script>alert(1)</script>')
+        resp = self.client.post(reverse('quote:agent_rate', args=[self.p.pk]), {'rating': 'correct', 'note': '=1+1'})
+        self.assertEqual(resp.json(), {'ok': True, 'rating': 'correct', 'label': 'Correct'})
+        self.p.refresh_from_db()
+        self.assertEqual(self.p.rated_by, self.rep)
+        export = self.client.get(reverse('quote:agent_export') + '?days=7')
+        self.assertEqual(export.status_code, 200)
+        self.assertIn("'=1+1", export.content.decode('utf-8-sig'))
+
+    def test_quotes_users_cannot_turn_it_on_or_off(self):
+        self.client.force_login(self.rep)
+        changes = QuoteSettingChange.objects.filter(key='agent_enabled').count()
+        enabled_at = app_settings.get('agent_enabled_at')
         self.assertEqual(self.client.post(reverse('quote:agent_toggle'), {'on': '0'}).status_code, 403)
-        self.assertEqual(self.client.get(reverse('quote:agent_proposal', args=[self.p.pk])).status_code, 403)
-        self.assertEqual(self.client.post(reverse('quote:agent_rate', args=[self.p.pk]),
-                                          {'rating': 'correct'}).status_code, 403)
-        self.assertEqual(self.client.get(reverse('quote:agent_export')).status_code, 403)
+        self.assertTrue(app_settings.get('agent_enabled'))
+        app_settings.set_value('agent_enabled', False, self.user)
+        changes += 1
+        self.assertEqual(self.client.post(reverse('quote:agent_toggle'), {'on': '1'}).status_code, 403)
+        self.assertEqual(self.client.post(reverse('quote:settings_save'),
+                                          {'section': 'agent', 'agent_enabled': 'on'}).status_code, 403)
+        self.assertFalse(app_settings.get('agent_enabled'))
+        self.assertEqual(app_settings.get('agent_enabled_at'), enabled_at)
+        self.assertEqual(QuoteSettingChange.objects.filter(key='agent_enabled').count(), changes)
+        self.assertEqual(self.client.get(reverse('quote:settings')).status_code, 403)
+
+    def test_users_without_the_quotes_grant_are_turned_away(self):
+        outsider = User.objects.create_user('outsider', password='x')
+        AppPermission.objects.create(user=outsider, app_name=AppRegistry.objects.get(app_name='quote'),
+                                     has_access=False)
+        for who in (outsider, User.objects.create_user('nogrant', password='x')):
+            self.client.force_login(who)
+            for resp in (
+                self.client.get(reverse('quote:agent')),
+                self.client.get(reverse('quote:agent_proposal', args=[self.p.pk])),
+                self.client.get(reverse('quote:agent_export')),
+                self.client.post(reverse('quote:agent_rate', args=[self.p.pk]), {'rating': 'wrong'}),
+            ):
+                self.assertEqual(resp.status_code, 302)
+                self.assertIn(reverse('permission_denied'), resp['Location'])
+        self.p.refresh_from_db()
+        self.assertEqual(self.p.rating, '')
+
+    def test_anonymous_users_go_to_login(self):
+        for resp in (self.client.get(reverse('quote:agent')),
+                     self.client.post(reverse('quote:agent_toggle'), {'on': '0'})):
+            self.assertEqual(resp.status_code, 302)
+            self.assertIn(reverse('users:login'), resp['Location'])
+        self.assertTrue(app_settings.get('agent_enabled'))
+
+    def test_toggle_is_post_only_and_needs_csrf(self):
+        self.client.force_login(self.user)
+        self.assertEqual(self.client.get(reverse('quote:agent_toggle')).status_code, 405)
+        strict = self.client_class(enforce_csrf_checks=True)
+        strict.force_login(self.user)
+        self.assertEqual(strict.post(reverse('quote:agent_toggle'), {'on': '0'}).status_code, 403)
         self.assertTrue(app_settings.get('agent_enabled'))
 
     def test_page_list_and_drawer_escape_supplier_text(self):

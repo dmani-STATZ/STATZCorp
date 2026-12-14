@@ -43,6 +43,7 @@
         {% if status.task and not status.task.is_enabled %}<span class="text-danger">The run_quote_agent task is disabled.</span>{% endif %}
       </div>
     </div>
+    {% if request.user.is_superuser %}
     <form method="post" action="{% url 'quote:agent_toggle' %}" class="m-0">
       {% csrf_token %}
       <input type="hidden" name="days" value="{{ days }}">
@@ -54,6 +55,7 @@
         <button class="btn btn-primary" type="submit"><i class="bi bi-play-circle"></i> Turn the agent on</button>
       {% endif %}
     </form>
+    {% endif %}
   </div>
   <hr class="my-2">
   <div class="d-flex flex-wrap gap-4 small">
@@ -71,12 +73,12 @@
       <span class="text-body-secondary">Anthropic balance:</span>
       {% if status.balance is not None %}${{ status.balance|floatformat:2 }}{% else %}no budget on file{% endif %}
     </div>
-    <div><a href="{% url 'quote:settings' %}">Scanning limits</a></div>
+    {% if request.user.is_superuser %}<div><a href="{% url 'quote:settings' %}">Scanning limits</a></div>{% endif %}
   </div>
   {% if status.agent_enabled and not status.email_scan_enabled %}
   <div class="alert alert-warning py-2 mt-2 mb-0 small">
     Email scanning is off, so there are no new scans for the agent to work from.
-    Turn it on under <a href="{% url 'quote:settings' %}">Settings</a>. It only scans mail that arrives after it's switched on.
+    {% if request.user.is_superuser %}Turn it on under <a href="{% url 'quote:settings' %}">Settings</a>.{% else %}A superuser can turn it on under Settings.{% endif %} It only scans mail that arrives after it's switched on.
   </div>
   {% endif %}
 </div>

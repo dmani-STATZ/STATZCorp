@@ -44,6 +44,7 @@
             {% if status.task and not status.task.is_enabled %}<span class="text-danger">The run_quote_agent task is disabled.</span>{% endif %}
           </div>
           <div class="small text-body-secondary mt-1">Costs nothing to run: no AI calls, just the data already in the app.</div>
+          {% if request.user.is_superuser %}
           <form method="post" action="{% url 'quote:agent_rfq_set_asides' %}" class="mt-2">
             {% csrf_token %}
             <input type="hidden" name="days" value="{{ days }}">
@@ -59,7 +60,14 @@
               <button class="btn btn-outline-brand btn-sm" type="submit">Save</button>
             </div>
           </form>
+          {% else %}
+          <div class="small text-body-secondary mt-2">
+            Set-asides it works:
+            {% for opt in status.set_aside_options %}{% if opt.on %}<span class="badge bg-body-secondary text-body border">{{ opt.label }}</span> {% endif %}{% endfor %}
+          </div>
+          {% endif %}
         </div>
+        {% if request.user.is_superuser %}
         <form method="post" action="{% url 'quote:agent_rfq_toggle' %}" class="m-0">
           {% csrf_token %}
           <input type="hidden" name="days" value="{{ days }}">
@@ -71,6 +79,7 @@
             <button class="btn btn-primary" type="submit"><i class="bi bi-play-circle"></i> Turn it on</button>
           {% endif %}
         </form>
+        {% endif %}
       </div>
     </div>
   </div>
@@ -212,7 +221,7 @@
         </tr>
       {% empty %}
         <tr><td colspan="9" class="text-center text-body-secondary py-4">
-          Nothing yet for this range. Turn it on; it picks up solicitations as the DIBBS import brings them in.
+          Nothing yet for this range. {% if request.user.is_superuser %}Turn it on{% else %}A superuser can turn it on{% endif %}; it picks up solicitations as the DIBBS import brings them in.
         </td></tr>
       {% endfor %}
       </tbody>

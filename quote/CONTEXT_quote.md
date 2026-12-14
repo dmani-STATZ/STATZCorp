@@ -99,7 +99,7 @@ Functional spec and the two approved UI mockups live in `quote/docs/`:
 | `services/outbound.py` | The only supplier-mail choke point: `send_supplier_mail`. RFQ Test Mode redirects here. |
 | `views/settings.py`, `templates/quote/settings/` | The Settings page (superuser only). |
 | `templatetags/quote_tags.py`, `templates/quote/includes/test_mode_banner.html` | The Test Mode banner on every Quotes page. Renders nothing when off, and never raises. |
-| `templates/quote/base.html` | App shell (`.app-shell` / `.app-subnav`, shared with `dibbs`). Sub-nav groups: Dashboard, Phase 1–4 (the quoting pipeline, in order), then **Research** (Supplier Research, NSN Sources, Leads: tools used at any step, not a pipeline phase), then Settings for superusers. The banner sits above `{% block content %}`. |
+| `templates/quote/base.html` | App shell (`.app-shell` / `.app-subnav`, shared with `dibbs`). Sub-nav groups: Dashboard, Phase 1–4 (the quoting pipeline, in order), then **Research** (Supplier Research, NSN Sources, Leads: tools used at any step, not a pipeline phase), then Agent (any Quotes user) and Settings (superusers only). The banner sits above `{% block content %}`. |
 
 ## 5. Data Model Notes
 - Every table has an explicit `quote_` `db_table`. Money: unit prices `Decimal(13,5)`,
@@ -456,7 +456,7 @@ precedence); reconciliation never calls the SAM API.
 4. **System status** is read-only (TypeSafe on/off and whether its key is set, the Anthropic
    budget balance, the background worker and the two quote tasks). Each line fails on its own.
 
-**Quote Agent, Shadow mode (built 2026-12-08) — `/quote/agent/`, superusers only:**
+**Quote Agent, Shadow mode (built 2026-12-08) — `/quote/agent/`, any Quotes user; the on/off switch is superuser only:**
 Design and roadmap: `quote/docs/Agent.md`. Demo B, "quotes it would have logged". Reps quote in a third-party
 tool, so the agent can't compare itself to what they did. It shows what it *would* have done on real mail.
 1. **One switch.** `agent_enabled` (Quotes setting, section `agent`, audited) is flipped by **Turn the agent
@@ -493,7 +493,7 @@ tool, so the agent can't compare itself to what they did. It shows what it *woul
    for the day once today's `APIUsageLog` total for call site `quote_email_scan` (manual scans included)
    reaches it. Manual scans are never stopped. This works alongside `sonnet_daily_cap` (a count).
 
-**Quote Agent Phase 1, Shadow mode (built 2026-12-08) — `/quote/agent/rfqs/`, superusers only:**
+**Quote Agent Phase 1, Shadow mode (built 2026-12-08) — `/quote/agent/rfqs/`, any Quotes user; the on/off switch and set-aside scope are superuser only:**
 Demo A, "RFQs we could send per day". The team sends real RFQs from a third-party tool, so this is a
 simulation. **Nothing is sent and no `QuoteRFQ` row is created.**
 1. Its own switch: `agent_rfq_enabled` (stamps `agent_rfq_enabled_at`), on the RFQs tab. It runs in the same
@@ -664,13 +664,14 @@ simulation. **Nothing is sent and no `QuoteRFQ` row is created.**
 | `quote:lead_save` | `/quote/leads/<cage>/save/` | POST → `{ok, html}` / 400 `{ok:false, errors}` / 409 (`Already in the directory`, or a simultaneous create) |
 | `quote:lead_contact_save` | `/quote/leads/<cage>/contacts/save/` | POST, optional `contact_id`; 404 unknown lead / other lead's contact |
 | `quote:lead_contact_remove` | `/quote/leads/<cage>/contacts/<id>/remove/` | POST, soft remove |
-| `quote:agent` | `/quote/agent/?days=1\|7\|30` | Quote Agent page, superuser else 403 |
-| `quote:agent_toggle` | `/quote/agent/toggle/` | POST `on=1\|0`, `days`; audited setting write; redirects |
+| `quote:agent` | `/quote/agent/?days=1\|7\|30` | Quote Agent page, any Quotes user (switch hidden for non-superusers) |
+| `quote:agent_toggle` | `/quote/agent/toggle/` | POST `on=1\|0`, `days`; superuser else 403; audited setting write; redirects |
 | `quote:agent_proposal` | `/quote/agent/proposals/<id>/` | drawer fragment (XHR) |
 | `quote:agent_rate` | `/quote/agent/proposals/<id>/rate/` | POST `rating` (correct / partly / wrong / blank = clear), `note` → JSON |
 | `quote:agent_export` | `/quote/agent/export/?days=` | CSV (formula cells neutralized) |
-| `quote:agent_rfqs` | `/quote/agent/rfqs/?days=` | Phase 1 agent page, superuser else 403 |
-| `quote:agent_rfq_toggle` / `agent_rfq_set_asides` / `agent_rfq_baseline` | `/quote/agent/rfqs/toggle/` / `set-asides/` / `baseline/` | POST, redirect |
+| `quote:agent_rfqs` | `/quote/agent/rfqs/?days=` | Phase 1 agent page, any Quotes user (switch and set-aside form hidden for non-superusers) |
+| `quote:agent_rfq_toggle` / `agent_rfq_set_asides` | `/quote/agent/rfqs/toggle/` / `set-asides/` | POST, superuser else 403, redirect |
+| `quote:agent_rfq_baseline` | `/quote/agent/rfqs/baseline/` | POST, any Quotes user, redirect |
 | `quote:agent_rfq_plan` / `agent_rfq_rate` | `/quote/agent/rfqs/<id>/` / `rate/` | drawer fragment / POST JSON |
 | `quote:agent_rfq_export` | `/quote/agent/rfqs/export/?days=` | CSV |
 | `quote:lead_activity_add` | `/quote/leads/<cage>/activity/` | POST `kind` (CALL / EMAIL / WEB_FORM / NOTE), `summary`, optional `contact_id`, `nsn`, `sol_number` |

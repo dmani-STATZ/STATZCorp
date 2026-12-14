@@ -82,7 +82,7 @@ urlpatterns = [
     path('rfq/send-all/', views.rfq_send_all, name='rfq_send_all'),
     path('rfq/send/<int:supplier_id>/', views.rfq_send, name='rfq_send'),
     path('rfq/<int:rfq_id>/remove/', views.rfq_remove, name='rfq_remove'),
-    # Settings (superuser only; the views enforce it)
+    # Quote Agent (Quotes access; toggles and RFQ set-asides are superuser-only, the views enforce it)
     path('agent/', views.agent_page, name='agent'),
     path('agent/toggle/', views.agent_toggle, name='agent_toggle'),
     path('agent/export/', views.agent_export, name='agent_export'),
@@ -95,6 +95,7 @@ urlpatterns = [
     path('agent/rfqs/export/', views.agent_rfq_export, name='agent_rfq_export'),
     path('agent/rfqs/<int:plan_id>/', views.agent_rfq_plan, name='agent_rfq_plan'),
     path('agent/rfqs/<int:plan_id>/rate/', views.agent_rfq_rate, name='agent_rfq_rate'),
+    # Settings (superuser only; the views enforce it)
     path('settings/', views.settings_page, name='settings'),
     path('settings/save/', views.settings_save, name='settings_save'),
     path('settings/blocks/add/', views.settings_block_add, name='settings_block_add'),

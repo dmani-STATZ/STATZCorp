@@ -306,8 +306,13 @@ permission gating silently stops applying.
   needs an explicit `.order_by()` or production fails with SQL Server error 8127. Test with `qs.query.default_ordering`.
 - `__in` lookups go through `_chunks` (500). Line reads use `.values()` (never `select_related` on the
   solicitation; it drags `pdf_blob`). List and CSV reads never load the email body.
-- Agent pages are superuser-only (`_superuser`), the drawer fragment has no inline `<script>`, and supplier text
-  is only ever auto-escaped.
+- Agent pages (both Shadow-mode tabs: page, drawer, export, rating, RFQ baseline) are open to anyone with the
+  Quotes app grant; `LoginRequiredMiddleware` is the gate, so don't add a per-view check there. That's the
+  dedicated Agent area only; the "don't surface proposals on rep pages" rule above still stands. **Turning a
+  job on/off (`agent_toggle`, `agent_rfq_toggle`) and the RFQ set-aside scope (`agent_rfq_set_asides`) are
+  superuser-only**: the view calls `_superuser` before the write, and the templates hide those forms behind
+  `request.user.is_superuser`. Never rely on the template alone. The drawer fragment has no inline
+  `<script>`, and supplier text is only ever auto-escaped.
 
 ### Email pipeline (manual scan, block sender, mailbox UI)
 - **Block values are derived server-side** in `email_triage.block_sender` / `blocklist.add_block`. Never

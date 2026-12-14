@@ -24,6 +24,7 @@ from quote.models import (
     QuoteAgentRfqPlan,
     QuoteAgentRun,
     QuoteRFQ,
+    QuoteSettingChange,
     QuoteSolicitation,
     QuoteSolicitationMatch,
     QuoteTestSend,
@@ -271,20 +272,94 @@ class ViewTests(RfqBase):
         agent_rfq.run_once()
         self.p = self.plan()
 
-    def test_non_superusers_get_403(self):
+    def test_quotes_users_can_review_rate_export_and_enter_the_baseline(self):
         self.client.force_login(self.rep)
-        for method, url, data in (
-            ('get', reverse('quote:agent_rfqs'), None),
-            ('post', reverse('quote:agent_rfq_toggle'), {'on': '0'}),
-            ('post', reverse('quote:agent_rfq_set_asides'), {'set_aside': ['N']}),
-            ('post', reverse('quote:agent_rfq_baseline'), {'day': self.today.isoformat(), 'team_rfqs': '5'}),
-            ('get', reverse('quote:agent_rfq_plan', args=[self.p.pk]), None),
-            ('post', reverse('quote:agent_rfq_rate', args=[self.p.pk]), {'rating': 'correct'}),
-            ('get', reverse('quote:agent_rfq_export'), None),
-        ):
-            self.assertEqual(getattr(self.client, method)(url, data).status_code, 403, url)
+        page = self.client.get(reverse('quote:agent_rfqs'))
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, 'Working new solicitations')
+        self.assertContains(page, 'Set-asides it works')
+        self.assertNotContains(page, reverse('quote:agent_rfq_toggle'))
+        self.assertNotContains(page, reverse('quote:agent_rfq_set_asides'))
+        self.assertContains(page, reverse('quote:agent_rfq_baseline'))
+        drawer = self.client.get(reverse('quote:agent_rfq_plan', args=[self.p.pk]))
+        self.assertContains(drawer, 'rfq@capable.example')
+        resp = self.client.post(reverse('quote:agent_rfq_rate', args=[self.p.pk]), {'rating': 'correct'})
+        self.assertEqual(resp.json()['label'], 'Correct')
+        self.p.refresh_from_db()
+        self.assertEqual(self.p.rated_by, self.rep)
+        resp = self.client.post(reverse('quote:agent_rfq_baseline'),
+                                {'day': self.today.isoformat(), 'team_rfqs': '5', 'days': '30'})
+        self.assertRedirects(resp, reverse('quote:agent_rfqs') + '?days=30', fetch_redirect_response=False)
+        baseline = QuoteAgentBaseline.objects.get()
+        self.assertEqual((baseline.team_rfqs, baseline.entered_by), (5, self.rep))
+        export = self.client.get(reverse('quote:agent_rfq_export'))
+        self.assertEqual(export.status_code, 200)
+        self.assertIn('SPE7M227T0455', export.content.decode('utf-8-sig'))
+
+    def test_quotes_users_cannot_switch_it_or_change_its_scope(self):
+        self.client.force_login(self.rep)
+        toggle = reverse('quote:agent_rfq_toggle')
+        scope = app_settings.get('agent_rfq_set_asides')
+        enabled_at = app_settings.get('agent_rfq_enabled_at')
+        changes = QuoteSettingChange.objects.count()
+        # on -> off is refused
+        self.assertEqual(self.client.post(toggle, {'on': '0'}).status_code, 403)
         self.assertTrue(app_settings.get('agent_rfq_enabled'))
+        self.assertEqual(app_settings.get('agent_rfq_enabled_at'), enabled_at)
+        self.assertEqual(QuoteSettingChange.objects.count(), changes)
+        # off -> on is refused too
+        app_settings.set_value('agent_rfq_enabled', False, self.user)
+        changes = QuoteSettingChange.objects.count()
+        self.assertEqual(self.client.post(toggle, {'on': '1'}).status_code, 403)
+        self.assertFalse(app_settings.get('agent_rfq_enabled'))
+        self.assertEqual(app_settings.get('agent_rfq_enabled_at'), enabled_at)
+        self.assertEqual(QuoteSettingChange.objects.count(), changes)
+        # and so is the set-aside scope
+        self.assertNotEqual(scope, ('A', 'R'))
+        self.assertEqual(self.client.post(reverse('quote:agent_rfq_set_asides'),
+                                          {'set_aside': ['R', 'A']}).status_code, 403)
+        self.assertEqual(app_settings.get('agent_rfq_set_asides'), scope)
+        self.assertEqual(QuoteSettingChange.objects.count(), changes)
+
+    def test_users_without_the_quotes_grant_are_turned_away(self):
+        outsider = User.objects.create_user('outsider', password='x')
+        AppPermission.objects.create(user=outsider, app_name=AppRegistry.objects.get(app_name='quote'),
+                                     has_access=False)
+        for who in (outsider, User.objects.create_user('nogrant', password='x')):
+            self.client.force_login(who)
+            for method, url, data in (
+                ('get', reverse('quote:agent_rfqs'), None),
+                ('get', reverse('quote:agent_rfq_plan', args=[self.p.pk]), None),
+                ('get', reverse('quote:agent_rfq_export'), None),
+                ('post', reverse('quote:agent_rfq_rate', args=[self.p.pk]), {'rating': 'correct'}),
+                ('post', reverse('quote:agent_rfq_baseline'), {'day': self.today.isoformat(), 'team_rfqs': '5'}),
+            ):
+                resp = getattr(self.client, method)(url, data)
+                self.assertEqual(resp.status_code, 302, (who.username, url))
+                self.assertIn(reverse('permission_denied'), resp['Location'])
+        self.p.refresh_from_db()
+        self.assertEqual(self.p.rating, '')
         self.assertFalse(QuoteAgentBaseline.objects.exists())
+
+    def test_toggle_is_post_only_and_needs_csrf(self):
+        self.client.force_login(self.user)
+        self.assertEqual(self.client.get(reverse('quote:agent_rfq_toggle')).status_code, 405)
+        strict = self.client_class(enforce_csrf_checks=True)
+        strict.force_login(self.user)
+        self.assertEqual(strict.post(reverse('quote:agent_rfq_toggle'), {'on': '0'}).status_code, 403)
+        self.assertTrue(app_settings.get('agent_rfq_enabled'))
+
+    def test_empty_range_tells_quotes_users_who_can_turn_it_on(self):
+        app_settings.set_value('agent_rfq_set_asides', ['A'], self.user)   # filters out the fixture's R plan
+        self.client.force_login(self.rep)
+        page = self.client.get(reverse('quote:agent_rfqs'))
+        self.assertContains(page, 'Nothing yet for this range. A superuser can turn it on;')
+        self.assertNotContains(page, reverse('quote:agent_rfq_toggle'))
+        self.client.force_login(self.user)
+        page = self.client.get(reverse('quote:agent_rfqs'))
+        self.assertContains(page, 'Nothing yet for this range. Turn it on;')
+        self.assertNotContains(page, 'A superuser can turn it on')
+        self.assertContains(page, reverse('quote:agent_rfq_toggle'))
 
     def test_page_drawer_toggle_baseline_rate_export(self):
         self.client.force_login(self.user)
@@ -310,5 +385,26 @@ class ViewTests(RfqBase):
         self.assertEqual(app_settings.get('agent_rfq_set_asides'), ('A', 'R'))   # nothing ticked is refused
         self.assertContains(self.client.get(reverse('quote:agent_rfqs')), 'Set-asides it works')
 
-        self.client.post(reverse('quote:agent_rfq_toggle'), {'on': '0'})
+        toggle, back = reverse('quote:agent_rfq_toggle'), reverse('quote:agent_rfqs') + '?days=30'
+        first_on = app_settings.get('agent_rfq_enabled_at')
+        self.assertIsNotNone(first_on)
+
+        resp = self.client.post(toggle, {'on': '0', 'days': '30'})
+        self.assertRedirects(resp, back, fetch_redirect_response=False)
         self.assertFalse(app_settings.get('agent_rfq_enabled'))
+        self.assertEqual(app_settings.get('agent_rfq_enabled_at'), first_on)   # off keeps the old cutoff
+        off = QuoteSettingChange.objects.filter(key='agent_rfq_enabled').latest('pk')
+        self.assertEqual((off.old_value, off.new_value, off.changed_by), ('true', 'false', self.user))
+
+        later = timezone.now() + timedelta(hours=1)
+        # Only app_settings' clock moves; the session/auth middleware keeps the real one.
+        with patch.object(app_settings, 'timezone') as clock:
+            clock.now.return_value = later
+            resp = self.client.post(toggle, {'on': '1', 'days': '30'})
+        self.assertRedirects(resp, back, fetch_redirect_response=False)
+        self.assertTrue(app_settings.get('agent_rfq_enabled'))
+        on = QuoteSettingChange.objects.filter(key='agent_rfq_enabled').latest('pk')
+        self.assertEqual((on.old_value, on.new_value, on.changed_by), ('false', 'true', self.user))
+        self.assertEqual(on.changed_at, later)
+        self.assertEqual(app_settings.get('agent_rfq_enabled_at'), later)       # on moves the cutoff
+        self.assertGreater(later, first_on)

@@ -1,4 +1,9 @@
-"""Quote Agent page (Shadow mode). Superusers only; services/agent.py does the work."""
+"""Quote Agent pages (Shadow mode); services/agent.py and agent_rfq.py do the work.
+
+Anyone with the Quotes app grant (enforced by LoginRequiredMiddleware) can view, open the
+drawers, export, rate and enter the team baseline. Turning a job on/off and the RFQ set-aside
+scope are superuser-only: those views call _superuser() before any write.
+"""
 import csv
 
 from django.contrib import messages
@@ -15,6 +20,7 @@ from quote.services import agent, agent_rfq, app_settings
 
 
 def _superuser(request):
+    """Configuration writes only (on/off switches, set-asides)."""
     if not request.user.is_superuser:
         raise PermissionDenied
 
@@ -23,7 +29,6 @@ def _superuser(request):
 @require_GET
 def agent_page(request):
     """GET /quote/agent/?days=1|7|30 -- the switch, the scorecard and what it would have logged."""
-    _superuser(request)
     days = agent.clean_days(request.GET.get('days'))
     return render(request, 'quote/agent/index.html', {
         'section': 'agent',
@@ -51,7 +56,6 @@ def agent_toggle(request):
 @require_GET
 def agent_proposal(request, proposal_id):
     """GET /quote/agent/proposals/<id>/ -- the drawer fragment for one email."""
-    _superuser(request)
     proposal = get_object_or_404(QuoteAgentProposal, pk=proposal_id)
     return render(request, 'quote/agent/_proposal.html', {
         **agent.detail(proposal),
@@ -63,7 +67,6 @@ def agent_proposal(request, proposal_id):
 @require_POST
 def agent_rate(request, proposal_id):
     """POST /quote/agent/proposals/<id>/rate/ (rating, note) -- the spot-check. JSON."""
-    _superuser(request)
     proposal = get_object_or_404(QuoteAgentProposal, pk=proposal_id)
     try:
         agent.rate(proposal, request.POST.get('rating', ''), request.POST.get('note', ''), request.user)
@@ -80,7 +83,6 @@ def agent_rate(request, proposal_id):
 @require_GET
 def agent_export(request):
     """GET /quote/agent/export/?days= -- the range as CSV, for the management deck."""
-    _superuser(request)
     days = agent.clean_days(request.GET.get('days'))
     response = HttpResponse(content_type='text/csv; charset=utf-8')
     response['Content-Disposition'] = (
@@ -99,7 +101,6 @@ def agent_export(request):
 @require_GET
 def agent_rfq_page(request):
     """GET /quote/agent/rfqs/?days= -- which suppliers it would RFQ per new solicitation, and how many emails."""
-    _superuser(request)
     days = agent_rfq.clean_days(request.GET.get('days'))
     return render(request, 'quote/agent/rfqs.html', {
         'section': 'agent',
@@ -143,7 +144,6 @@ def agent_rfq_set_asides(request):
 @require_POST
 def agent_rfq_baseline(request):
     """POST /quote/agent/rfqs/baseline/ (day, team_rfqs, team_sols, note) -- the team's number, typed in."""
-    _superuser(request)
     try:
         row = agent_rfq.save_baseline(request.POST.get('day'), request.POST.get('team_rfqs'),
                                       request.POST.get('team_sols'), request.POST.get('note'), request.user)
@@ -158,7 +158,6 @@ def agent_rfq_baseline(request):
 @require_GET
 def agent_rfq_plan(request, plan_id):
     """GET /quote/agent/rfqs/<id>/ -- drawer fragment: the suppliers and the draft emails."""
-    _superuser(request)
     plan = get_object_or_404(QuoteAgentRfqPlan, pk=plan_id)
     return render(request, 'quote/agent/_rfq_plan.html', {
         **agent_rfq.detail(plan),
@@ -170,7 +169,6 @@ def agent_rfq_plan(request, plan_id):
 @require_POST
 def agent_rfq_rate(request, plan_id):
     """POST /quote/agent/rfqs/<id>/rate/ (rating, note) -- would you have RFQ'd these suppliers? JSON."""
-    _superuser(request)
     plan = get_object_or_404(QuoteAgentRfqPlan, pk=plan_id)
     try:
         agent_rfq.rate(plan, request.POST.get('rating', ''), request.POST.get('note', ''), request.user)
@@ -184,7 +182,6 @@ def agent_rfq_rate(request, plan_id):
 @require_GET
 def agent_rfq_export(request):
     """GET /quote/agent/rfqs/export/?days= -- CSV."""
-    _superuser(request)
     days = agent_rfq.clean_days(request.GET.get('days'))
     response = HttpResponse(content_type='text/csv; charset=utf-8')
     response['Content-Disposition'] = (
