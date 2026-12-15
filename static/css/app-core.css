@@ -5293,3 +5293,199 @@ main {
 [data-bs-theme="dark"] .quote-status-dot.is-unmatched { background-color: var(--bs-secondary-color); }
 [data-bs-theme="dark"] .quote-status-dot.is-matched { background-color: var(--bs-success); }
 [data-bs-theme="dark"] .quote-status-dot.is-rfq-sent { background-color: var(--bs-info); }
+
+/* ============================================================================
+   Global Command Palette (Ctrl+K / Cmd+K)
+   ============================================================================ */
+.hdr-search-kbd {
+    font-size: 0.68rem;
+    font-family: inherit;
+    padding: 0.1rem 0.4rem;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.16);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    color: rgba(255, 255, 255, 0.9);
+    line-height: 1.3;
+    white-space: nowrap;
+}
+
+.cmdk-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 1085;
+    display: none;
+    align-items: flex-start;
+    justify-content: center;
+    padding: min(12vh, 96px) 1rem 1rem;
+    background: rgba(15, 23, 42, 0.52);
+    backdrop-filter: blur(2px);
+}
+
+.cmdk-overlay.is-open {
+    display: flex;
+}
+
+.cmdk-dialog {
+    width: min(620px, 100%);
+    max-height: min(74vh, 560px);
+    display: flex;
+    flex-direction: column;
+    background: var(--bs-body-bg);
+    color: var(--bs-body-color);
+    border: 1px solid var(--bs-border-color);
+    border-radius: 12px;
+    box-shadow: 0 24px 48px rgba(15, 23, 42, 0.28);
+    overflow: hidden;
+}
+
+.cmdk-header {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    padding: 0.85rem 1rem;
+    border-bottom: 1px solid var(--bs-border-color);
+}
+
+.cmdk-search-icon {
+    font-size: 1rem;
+    color: var(--bs-secondary-color);
+    flex-shrink: 0;
+}
+
+.cmdk-input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    color: var(--bs-body-color);
+    font-size: 0.98rem;
+    outline: none;
+}
+
+.cmdk-input::placeholder {
+    color: var(--bs-secondary-color);
+}
+
+.cmdk-status {
+    font-size: 0.75rem;
+    color: var(--bs-secondary-color);
+    padding: 0.3rem 1rem;
+    min-height: 0;
+}
+
+.cmdk-status:empty {
+    display: none;
+}
+
+.cmdk-results {
+    flex: 1;
+    overflow-y: auto;
+    padding: 0.35rem 0.5rem 0.5rem;
+}
+
+.cmdk-group-label {
+    font-size: 0.7rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--bs-secondary-color);
+    padding: 0.55rem 0.6rem 0.25rem;
+}
+
+.cmdk-item {
+    display: flex;
+    align-items: center;
+    gap: 0.7rem;
+    padding: 0.55rem 0.65rem;
+    border-radius: 8px;
+    color: var(--bs-body-color);
+    text-decoration: none;
+    transition: background-color 0.08s ease;
+}
+
+.cmdk-item:hover,
+.cmdk-item.is-active {
+    background: var(--bs-tertiary-bg);
+    color: var(--bs-body-color);
+}
+
+.cmdk-item.is-active {
+    outline: 1px solid var(--company-primary, #004eb3);
+}
+
+.cmdk-item-icon {
+    font-size: 1rem;
+    color: var(--bs-secondary-color);
+    width: 1.25rem;
+    text-align: center;
+    flex-shrink: 0;
+}
+
+.cmdk-item.is-active .cmdk-item-icon {
+    color: var(--company-primary, #004eb3);
+}
+
+.cmdk-item-body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.cmdk-item-title {
+    font-size: 0.9rem;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.cmdk-item-sub {
+    font-size: 0.76rem;
+    color: var(--bs-secondary-color);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.cmdk-item-enter {
+    font-size: 0.8rem;
+    color: var(--bs-secondary-color);
+    opacity: 0;
+    flex-shrink: 0;
+}
+
+.cmdk-item.is-active .cmdk-item-enter {
+    opacity: 1;
+}
+
+.cmdk-empty {
+    padding: 1.75rem 1rem;
+    text-align: center;
+    font-size: 0.875rem;
+    color: var(--bs-secondary-color);
+}
+
+.cmdk-footer {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    padding: 0.55rem 1rem;
+    border-top: 1px solid var(--bs-border-color);
+    background: var(--bs-tertiary-bg);
+    font-size: 0.75rem;
+    color: var(--bs-secondary-color);
+}
+
+.cmdk-kbd {
+    display: inline-block;
+    padding: 0.08rem 0.35rem;
+    margin-right: 0.2rem;
+    font-size: 0.68rem;
+    font-family: inherit;
+    color: var(--bs-body-color);
+    background: var(--bs-body-bg);
+    border: 1px solid var(--bs-border-color);
+    border-radius: 4px;
+    line-height: 1.3;
+}

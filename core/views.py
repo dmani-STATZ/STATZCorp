@@ -615,6 +615,115 @@ def global_search_related(request):
     return JsonResponse({"groups": groups}, headers=_NO_STORE)
 
 
+_QUICK_SEARCH_LIMIT = 5
+
+
+@login_required
+@require_GET
+def global_search_quick(request):
+    query = (request.GET.get("q") or "").strip()[:200]
+    if len(query) < 2:
+        return JsonResponse({"groups": [], "full_search_url": ""}, headers=_NO_STORE)
+
+    terms = _build_search_terms(query)
+    querysets = _search_querysets(request, terms, mode="fast")
+
+    groups = []
+
+    def _add_group(category, items):
+        if items:
+            groups.append(
+                {
+                    "category": category,
+                    "label": _SEARCH_GROUP_LABELS[category],
+                    "items": items,
+                }
+            )
+
+    contracts = list(querysets["contracts"][:_QUICK_SEARCH_LIMIT])
+    _add_group(
+        "contracts",
+        [
+            {
+                "title": c.contract_number or f"Contract #{c.pk}",
+                "subtitle": " · ".join(
+                    part
+                    for part in (
+                        f"PO {c.po_number}" if c.po_number else "",
+                        str(c.status) if c.status_id else "",
+                    )
+                    if part
+                ),
+                "url": reverse("contracts:contract_management", args=[c.pk]),
+            }
+            for c in contracts
+        ],
+    )
+
+    idiqs = list(querysets["idiqs"][:_QUICK_SEARCH_LIMIT])
+    _add_group(
+        "idiqs",
+        [
+            {
+                "title": i.contract_number or f"IDIQ #{i.pk}",
+                "subtitle": str(i.buyer) if i.buyer_id else "IDIQ Contract",
+                "url": reverse("contracts:idiq_contract_detail", args=[i.pk]),
+            }
+            for i in idiqs
+        ],
+    )
+
+    suppliers = list(querysets["suppliers"][:_QUICK_SEARCH_LIMIT])
+    _add_group(
+        "suppliers",
+        [
+            {
+                "title": s.name or f"Supplier #{s.pk}",
+                "subtitle": f"CAGE {s.cage_code}" if s.cage_code else "",
+                "url": reverse("suppliers:supplier_detail", args=[s.pk]),
+            }
+            for s in suppliers
+        ],
+    )
+
+    nsns = list(querysets["nsns"][:_QUICK_SEARCH_LIMIT])
+    _add_group(
+        "nsns",
+        [
+            {
+                "title": n.nsn_code,
+                "subtitle": (n.description or n.part_number or "")[:80],
+                "url": reverse("products:nsn_detail", args=[n.pk]),
+            }
+            for n in nsns
+        ],
+    )
+
+    solicitations = list(querysets["solicitations"][:_QUICK_SEARCH_LIMIT])
+    _add_group(
+        "solicitations",
+        [
+            {
+                "title": sol.solicitation_number,
+                "subtitle": (
+                    f"Due {sol.return_by_date.strftime('%Y-%m-%d')}"
+                    if sol.return_by_date
+                    else ""
+                ),
+                "url": reverse(
+                    "dibbs:solicitation_detail", args=[sol.solicitation_number]
+                ),
+            }
+            for sol in solicitations
+        ],
+    )
+
+    full_search_url = f"{reverse('core:global_search')}?{urlencode({'q': query})}"
+    return JsonResponse(
+        {"groups": groups, "full_search_url": full_search_url}, headers=_NO_STORE
+    )
+
+
 from decimal import Decimal, InvalidOperation
 from django.views.decorators.http import require_POST
 from django.utils.timezone import now
