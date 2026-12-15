@@ -192,7 +192,7 @@ class ClinCreateView(ActiveCompanyQuerysetMixin, CreateView):
 
 
 @method_decorator(conditional_login_required, name='dispatch')
-class ClinAcknowledgmentUpdateView(UpdateView):
+class ClinAcknowledgmentUpdateView(ActiveCompanyQuerysetMixin, UpdateView):
     model = ClinAcknowledgment
     form_class = ClinAcknowledgmentForm
     template_name = 'contracts/clin_acknowledgment_form.html'

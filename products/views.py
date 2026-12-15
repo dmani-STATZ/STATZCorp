@@ -16,6 +16,7 @@ from django.urls import reverse
 from django.views.decorators.http import require_http_methods
 from django.views.generic import DetailView, TemplateView
 
+from products.flis_packaging import dossier_flis
 from products.forms import NsnLogisticsForm
 from products.models import Nsn
 from products.nsn_utils import (
@@ -433,6 +434,7 @@ class NsnDetailView(LoginRequiredMixin, DetailView):
                 + f'?nsn_normalized__exact={nsn.nsn_normalized}'
                 if dup_count > 1 and nsn.nsn_normalized else ''
             ),
+            'flis': dossier_flis(nsn.nsn_normalized),
             'logistics_form': NsnLogisticsForm(instance=nsn),
             'price_series': self._get_price_series(variants),
             'procurement_history': self._get_procurement_history(variants),

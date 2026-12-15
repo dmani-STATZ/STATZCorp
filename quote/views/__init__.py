@@ -1,3 +1,17 @@
+from .agent import (
+    agent_export,
+    agent_page,
+    agent_proposal,
+    agent_rate,
+    agent_rfq_baseline,
+    agent_rfq_export,
+    agent_rfq_page,
+    agent_rfq_plan,
+    agent_rfq_rate,
+    agent_rfq_set_asides,
+    agent_rfq_toggle,
+    agent_toggle,
+)
 from .cages import cage_names
 from .bids import (
     bid_board,
@@ -19,6 +33,9 @@ from .capabilities import (
     capability_supplier,
 )
 from .dashboard import dashboard
+from .leads import lead_activity_add, lead_contact_remove, lead_contact_save, lead_drawer, lead_save, leads
+from .nsn_sources import nsn_hidden_cages, nsn_hide_cage, nsn_restore_cage, nsn_sources, nsn_sources_panel
+from .email_scan import email_block, email_release, scan_email, scan_prefill
 from .our_bids import our_bids, outcome_detail, reconcile_now
 from .mailbox import (
     attachment_download,
@@ -42,6 +59,7 @@ from .quotes import (
     rfq_close,
 )
 from .rfq import rfq_queue, rfq_remove, rfq_send, rfq_send_all
+from .settings import settings_block_add, settings_block_deactivate, settings_page, settings_save
 from .solicitations import (
     add_match,
     claim,
@@ -58,6 +76,18 @@ from .solicitations import (
 )
 
 __all__ = [
+    'agent_export',
+    'agent_page',
+    'agent_proposal',
+    'agent_rate',
+    'agent_rfq_baseline',
+    'agent_rfq_export',
+    'agent_rfq_page',
+    'agent_rfq_plan',
+    'agent_rfq_rate',
+    'agent_rfq_set_asides',
+    'agent_rfq_toggle',
+    'agent_toggle',
     'capabilities',
     'capability_export',
     'capability_import_commit',
@@ -94,6 +124,10 @@ __all__ = [
     'mailbox_page',
     'mailbox_sync',
     'save_quote',
+    'email_block',
+    'email_release',
+    'scan_email',
+    'scan_prefill',
     'solicitation_search',
     'add_match',
     'cage_names',
@@ -109,8 +143,23 @@ __all__ = [
     'rfq_send',
     'rfq_send_all',
     'set_status',
+    'settings_block_add',
+    'settings_block_deactivate',
+    'settings_page',
+    'settings_save',
     'solicitation_queue',
     'solicitation_workspace',
     'supplier_search',
     'walk_next',
+    'lead_activity_add',
+    'lead_contact_remove',
+    'lead_contact_save',
+    'lead_drawer',
+    'lead_save',
+    'leads',
+    'nsn_hidden_cages',
+    'nsn_hide_cage',
+    'nsn_restore_cage',
+    'nsn_sources',
+    'nsn_sources_panel',
 ]

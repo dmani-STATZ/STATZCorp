@@ -61,6 +61,14 @@ spec is archived at `docs/legacy/sales_DIBBS_System_Spec.md`.
 - `SAMEntityCache`: 30-day TTL for good rows (`fetch_error=False`, found or not
   found). Error rows go stale after 24 h. A failed refresh keeps the previously
   cached data. A missing `SAM_API_KEY` is never written.
+- `SolAnalysis.model_key`: keys are `MODELS` in `services/sol_analysis.py` —
+  `haiku55` (default, `DEFAULT_MODEL_KEY` → Claude Haiku 5.5) and `sonnet55`
+  (Claude Sonnet 5.5). Model IDs come from the `core/anthropic_client.py`
+  constants. Legacy keys on existing rows (`haiku45`, …) are history only; an
+  unknown key logs a warning and falls back to `haiku55`. The call goes through
+  `core.anthropic_client.call_anthropic()` (no `anthropic` SDK). The feature is
+  gated by `SOL_ANALYSIS_ENABLED` (currently unset = off) in
+  `dibbs_pdf.parse_pdf_data_backlog`.
 
 ## 5. Flows
 **Daily import (interactive):** `/dibbs/import/` upload or "fetch from DIBBS" →
@@ -125,6 +133,11 @@ with no row the app is fail-open (same as `sales` was).
 - `0003_drop_sales_workflow_columns` — drops `bucket`, `bucket_assigned_by`,
   `hubzone_requested_by`, `match_count`, review-claim and research-flag columns
   from `dibbs_solicitation`; renames the four legacy tables.
+- `0004_dibbsawardmod_notified_at` — `DibbsAwardMod.notified_at` (NULL = the new-mod
+  email is not sent, or the send failed).
+- `0005_seed_contract_admin_group` — creates the "Contract Administrators" group
+  (initial members user ids 6 and 7), the fallback recipient list for new-mod
+  emails when a contract has no reviewer.
 
 ## 11. Known Gaps
 1. `Solicitation.status` should be dropped once `usp_process_award_staging` stops

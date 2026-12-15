@@ -14,15 +14,16 @@ This file tells a coding agent how to modify the `tools` app safely. It identifi
 ## 2. App Scope
 
 **Owns:**
-- The `/tools/` URL surface and all four endpoints: `index`, `merge_pdfs`, `delete_pages`, `split_pdf`
-- All PDF processing logic (`PdfReader`/`PdfWriter` via `pypdf`)
-- The single-page UI in `templates/tools/pdf_merger.html` with all its inline JavaScript
+- The `/tools/` PDF URL surface and all eight endpoints: `index`, `merge_pdfs`, `delete_pages`, `split_pdf`, `pdf_fill`, `pdf_fill_save`, `pdf_shrink`, `pdf_shrink_save`
+- All PDF processing logic (`PdfReader`/`PdfWriter` via `pypdf`), including Fill PDF stamping and Shrink PDF rasterizing in `views.py`
+- The PDF Merger UI in `templates/tools/pdf_merger.html`, the Fill PDF UI in `templates/tools/pdf_fill.html`, and the Shrink PDF UI in `templates/tools/pdf_shrink.html`, each with its inline JavaScript
+- Vendored PDF.js 4.10.38 at `static/vendor/pdfjs/4.10.38/`
 
 **Does not own:**
 - Scan Inbox Graph credentials — uses project-wide **`GRAPH_MAIL_*`** settings (same app registration as RFQ mail); do not duplicate token logic in the command.
 - Contract folder persistence — Scan Inbox **never** writes `Contract.files_url`, `sharepoint_drive_item_id`, or any other contracts data.
 - Authentication — delegates entirely to `@login_required` from Django's `auth` framework
-- Global navigation — the "PDF Merger" nav link lives in `templates/base_template.html:317`, outside this app
+- Global navigation — the "PDF Merger" nav link lives in `templates/base_template.html:259`, outside this app
 - **`ScanFilingLog`** only (append-only audit); PDF merge UI has no models
 
 This is a **self-contained utility app**. It is thin in structure but non-trivial in its inline JavaScript and binary-handling logic.
@@ -43,7 +44,7 @@ This is a **self-contained utility app**. It is thin in structure but non-trivia
 
 **Before changing `urls.py`:**
 - Check `templates/tools/pdf_merger.html` for all three `{% url 'tools:...' %}` references
-- Check `templates/base_template.html:317` for `{% url 'tools:index' %}` — this is the only external reference to this app's URLs and it lives in the global nav template
+- Check `templates/base_template.html:259` for `{% url 'tools:index' %}` (`:260` links `tools:scan_inbox`) — these are the only external references to this app's URLs and they live in the global nav template
 
 **Before touching encryption or `pypdf` API:**
 - Read the `reader.decrypt("")` pattern used identically in all three POST views — changes must be applied consistently
@@ -69,6 +70,10 @@ This is a **self-contained utility app**. It is thin in structure but non-trivia
 | Change upload limits | `views.py` constants (`MAX_FILES`, `MAX_FILE_SIZE_BYTES`, `MAX_TOTAL_SIZE_BYTES`) + client-side limit warnings in `pdf_merger.html` |
 | Change `_parse_page_ranges` signature or exceptions | `views.py` (both `delete_pages` and `split_pdf` callers) |
 | Change response filename (`merged.pdf`, `modified.pdf`, `split_parts.zip`) | `views.py` `Content-Disposition` header + any documentation/user-facing text in the template |
+| Fill PDF endpoint/URL | `views.py` + `urls.py` + `pdf_fill.html` `SAVE_URL` |
+| Shrink limits | `views.py` constants (`SHRINK_MAX_FILE_SIZE_BYTES`, `SHRINK_MAX_PAGES`, `SHRINK_DPI_CHOICES`) + the limit text in `pdf_shrink.html` |
+| Upgrade pypdfium2/Pillow | re-run `tools/tests/test_pdf_shrink.py` (the CCITT `/Filter` assertion) |
+| Upgrade pdfjs | vendor folder + both static paths in `pdf_fill.html` + `.mjs` MIME check |
 
 ---
 
@@ -77,10 +82,10 @@ This is a **self-contained utility app**. It is thin in structure but non-trivia
 **This app depends on:**
 - `templates/base_template.html` — template inheritance; the PDF Merger page uses `{% extends 'base_template.html' %}` and `{% block body %}`
 - Django's `auth` framework — `@login_required` protects all views
-- `pypdf==6.7.1` — the only external library; pinned in `requirements.txt`; API changes on upgrade will break views
+- `pypdf` (pinned in `requirements.txt` as `pypdf>=6.13.3`) — PDF read/write. Shrink PDF also depends on `pypdfium2==5.13.0` and Pillow (`pillow>=12.2.0`). API changes on upgrade will break views.
 
 **Other apps that depend on this app:**
-- `templates/base_template.html` line 317 contains `{% url 'tools:index' %}` — this is the global nav reference. Renaming or removing the `index` URL name breaks the navigation for the entire site.
+- `templates/base_template.html` line 259 contains `{% url 'tools:index' %}` (line 260 links `tools:scan_inbox`) — this is the global nav reference. Renaming or removing the `index` URL name breaks the navigation for the entire site.
 - No other app imports from `tools`, uses its models, or reverses its URLs (confirmed by repo search)
 
 **Key constraint:** The only cross-app surface is the `tools:index` URL name referenced in the shared nav. Treat it as load-bearing.
@@ -100,7 +105,7 @@ This is a **self-contained utility app**. It is thin in structure but non-trivia
 
 ## 8. Model and Schema Change Rules
 
-**No models exist in this app.** `tools/models.py` is empty. There are no migrations except `__init__.py`. There is no persistent data.
+**One model exists: `ScanFilingLog`** (append-only Scan Inbox filing audit; `db_table = "tools_scan_filing_log"`), created in `0001_initial.py`; `0002_scanfilinglog_idiq_contract.py` adds an optional `idiq_contract` FK. The PDF utilities keep no data.
 
 Do not add models to this app without a deliberate architectural decision. If a model is added:
 - Create and apply a migration
@@ -111,7 +116,8 @@ Do not add models to this app without a deliberate architectural decision. If a 
 
 ## 9. View / URL / Template Change Rules
 
-- **Do not rename `tools:index`, `tools:merge_pdfs`, `tools:delete_pages`, or `tools:split_pdf`** without updating both `templates/tools/pdf_merger.html` and `templates/base_template.html` simultaneously.
+- **Do not rename `tools:index`, `tools:merge_pdfs`, `tools:delete_pages`, `tools:split_pdf`, `tools:pdf_fill`, `tools:pdf_fill_save`, `tools:pdf_shrink`, or `tools:pdf_shrink_save`** without updating the templates that reverse them (`pdf_merger.html`, `pdf_fill.html`, `pdf_shrink.html`, and `templates/base_template.html` for `tools:index`).
+- URL names: `tools:index`, `tools:merge_pdfs`, `tools:delete_pages`, `tools:split_pdf`, `tools:pdf_fill`, `tools:pdf_fill_save`, `tools:pdf_shrink`, `tools:pdf_shrink_save`.
 - The template's `mergeUrl`, `deleteUrl`, and `splitUrl` JS constants are resolved server-side via `{% url %}` tags at lines 102–104 of `pdf_merger.html`. They are not configurable at runtime.
 - The `iframe` preview uses `URL.createObjectURL` on in-memory `File` objects. If a new endpoint returns a file, follow the same pattern as the existing download flows (blob fetch → `<a>` click).
 - `{% block body %}` and `{% block extra_scripts %}` are the two template blocks used. If `base_template.html` renames these blocks, the tool page will silently break.
@@ -165,13 +171,24 @@ If tests are added, place them in `tools/tests.py` and target `merge_pdfs`, `del
 
 ## 13. Known Footguns
 
-- **Renaming `tools:index` breaks global nav.** `base_template.html:317` references it. A URL rename that passes local tests will still break site-wide navigation silently.
+- **Renaming `tools:index` breaks global nav.** `base_template.html:259` references it. A URL rename that passes local tests will still break site-wide navigation silently.
 - **Limit constants duplicated in front-end.** `MAX_FILES=20`, `MAX_FILE_SIZE_BYTES=25MB`, `MAX_TOTAL_SIZE_BYTES=100MB` appear in both `views.py` and the template's descriptive text. Changing one without the other creates misleading UX (e.g., the UI says "25 MB each" but the server now rejects at 10 MB).
 - **`_parse_page_ranges` ValueError contract.** Both `delete_pages` and `split_pdf` rely on catching `ValueError` from this function. If you refactor it to return `None` or log errors instead, both callers silently pass invalid ranges through.
 - **`split_pdf` re-parses the range string.** The view calls `_parse_page_ranges` once for validation, then re-parses the raw string a second time with a manual loop to build `parts`. These two parsing passes must stay consistent — a divergence causes silent wrong-page splits.
-- **`pypdf` version pinned at 6.7.1.** The `PdfReader`, `PdfWriter`, `PdfReadError`, and `reader.decrypt` API surface are pinned. Upgrading `pypdf` requires re-validating all three views against the new API.
+- **`pypdf` is pinned at `>=6.13.3` in `requirements.txt`.** The `PdfReader`, `PdfWriter`, `PdfReadError`, and `reader.decrypt` API surface are pinned. Upgrading `pypdf` requires re-validating all three views against the new API.
 - **No MIME sniffing.** Only `.endswith(".pdf")` (case-insensitive) is checked. A renamed non-PDF file can pass validation and cause `PdfReadError`. The current error handling catches this, but it's worth knowing the gate is shallow.
-- **Inline JS has no unit tests.** UI behavior (drag-drop, reorder, preview, CSRF, blob download) is entirely in the template script block with no coverage.
+- **Inline JS has no unit tests.** UI behavior (drag-drop, reorder, preview, CSRF, blob download) is entirely in the template script block with no coverage. Fill PDF's server path is covered by `tools/tests/test_pdf_fill.py`; the page script is not.
+- **`.mjs` must serve as `text/javascript`**, or the Fill PDF module import fails silently with a MIME error in the console.
+- **Never use `PdfWriter(incremental=True)`.** A second fill reused an existing object number and corrupted the font resource. Stamp with `clone_from` instead.
+- **`BASELINE_RATIO` / `LINE_HEIGHT` in `pdf_fill.html` must stay in sync with the server's `TL = 1.2 × size`.** `BASELINE_RATIO` (0.95) is the only knob if stamped text sits uniformly high or low.
+- **Re-saves always stamp onto the in-memory original.** The browser keeps the uploaded `File` and sends it again. Do not replace it with the downloaded output.
+- **The `"✓"`-style non-cp1252 rejection is intentional.** The stamp font is standard-14 Helvetica with WinAnsiEncoding. Characters outside cp1252 cannot be drawn.
+- **pdfium is not thread-safe.** `_PDFIUM_LOCK` must wrap the whole open → render → close sequence in `_shrink_pdf`. Do not render pages outside that lock.
+- **Never switch Shrink PDF to Pillow `save_all` / `append_images`.** That holds every page image at once. Encode one page, append it, then drop the image.
+- **The HTTP 422 growth guard is intentional.** Shrinking a compact DIBBS original (about 164 KB) produces a larger file (about 1.5 MB). Refuse that instead of handing the user a bigger PDF.
+- **Shrink limits stay separate from `MAX_FILE_SIZE_BYTES`.** `SHRINK_MAX_FILE_SIZE_BYTES` (100 MB) and `SHRINK_MAX_PAGES` (150) apply only to `pdf_shrink_save`. Do not fold them into the merge/delete/split/fill limits.
+- **The Fill PDF notice links with `{% url 'tools:pdf_shrink' %}`.** Renaming that URL breaks the Fill page render.
+- **The Fill PDF notice must stay `textContent`-only.** Do not build its markup in script, and do not put `data-bs-dismiss` on it. Bootstrap dismiss removes the node, and the notice has to be shown again for the next file.
 
 ---
 
@@ -194,14 +211,16 @@ If tests are added, place them in `tools/tests.py` and target `merge_pdfs`, `del
 
 | | |
 |---|---|
-| **Primary files** | `tools/views.py`, `templates/tools/pdf_merger.html`, `tools/urls.py` |
-| **Shared utility** | `_parse_page_ranges` in `views.py` — used by two views |
-| **Cross-app surface** | `templates/base_template.html:317` — `tools:index` in global nav |
-| **External dependency** | `pypdf==6.7.1` in `requirements.txt` |
-| **Security gates** | `@login_required` + `@require_POST` on all non-UI views; CSRF via cookie in JS |
-| **No models** | No migrations, no admin, no persistent state |
-| **Riskiest edits** | Renaming URL names, changing `_parse_page_ranges`, upgrading `pypdf`, modifying upload limits |
-| **Biggest blind spot** | No automated tests; all verification is manual |
+| **Primary files** | `tools/views.py`, `templates/tools/pdf_merger.html`, `templates/tools/pdf_fill.html`, `templates/tools/pdf_shrink.html`, `tools/urls.py` |
+| **Shared utility** | `_parse_page_ranges` in `views.py` — used by delete and split. Fill PDF uses `_validate_fill_items` and `_stamp_text_items`. Shrink PDF uses `_shrink_pdf`, `_human_size`, and `_sanitize_pdf_stem` |
+| **Cross-app surface** | `templates/base_template.html` — `tools:index` in global nav. Do not edit that file for Fill PDF or Shrink PDF |
+| **External dependency** | `pypdf` and `pypdfium2==5.13.0` in `requirements.txt`; Pillow (`pillow>=12.2.0`); vendored `pdfjs-dist` 4.10.38 |
+| **Security gates** | `@login_required` on every PDF view; `@require_POST` on merge, delete, split, `pdf_fill_save`, and `pdf_shrink_save`; CSRF via cookie in JS |
+| **Fill PDF storage** | None. No model, no migration, no temp file |
+| **Shrink PDF storage** | None. No model, no migration. Uploads over `FILE_UPLOAD_MAX_MEMORY_SIZE` are Django's own spool file, read via `temporary_file_path()` and not kept |
+| **Riskiest edits** | Renaming URL names, changing `_parse_page_ranges`, upgrading `pypdf`, `pypdfium2`, Pillow, or pdfjs, `PdfWriter(incremental=True)`, Pillow `save_all` for shrink, dropping `_PDFIUM_LOCK`, modifying upload limits |
+| **Fill PDF tests** | `python manage.py test tools.tests.test_pdf_fill` |
+| **Shrink PDF tests** | `python manage.py test tools.tests.test_pdf_shrink` |
 
 ## 16. Release Notes (Changelog) Rules
 

@@ -116,10 +116,10 @@ Read `CONTEXT_intake.md` first for app purpose, model shape, and lock semantics.
   `item_value` and `quote_value` are computed as per-unit × `order_qty` at
   finalize (totals quantized to 4 dp / 2 dp). Missing `order_qty` stores
   per-unit values only and leaves totals `None`.
-- **PO minting** uses `intake/services/po_sequence.py` — raw cursor only, no
-  processing import. Never call `SequenceNumber` from processing in intake
-  code. Applies to AWD/PO/DO/INTERNAL only (`_stamp_po_number` in
-  `finalize.py`).
+- **PO minting** uses `intake/services/po_sequence.py` — raw cursor only.
+  Never import `SequenceNumber` from another app; intake owns it at
+  `intake/models.py`. Applies to AWD/PO/DO/INTERNAL only (`_stamp_po_number`
+  in `finalize.py`).
 - **Fixed-width canonical columns can silently block valid draft data.**
   `_CommonContractFields` string fields (e.g. `solicitation_type`) carry no
   length constraint in `schemas.py`, and the matching `draft_edit.html`
@@ -134,9 +134,9 @@ Read `CONTEXT_intake.md` first for app purpose, model shape, and lock semantics.
   `contracts.Contract` column width, not just the Pydantic schema.
 
 ### Template changes
-- Templates intentionally mirror `processing/` visually so analysts learning
-  the new system see familiar UI. Don't introduce styling primitives that
-  diverge from the processing app without a deliberate reason.
+- Templates intentionally mirror the retired contract-queue look visually so
+  analysts learning the new system see familiar UI. Don't introduce styling
+  primitives that diverge from that look without a deliberate reason.
 - **Dark mode: no hard-coded colours in editor templates (2026-09-29).**
   `draft_edit.html`, `_clin_card.html` and `_match_modal.html` must take text
   and surface colours from theme tokens (`var(--bs-body-color)`,
@@ -156,8 +156,8 @@ Read `CONTEXT_intake.md` first for app purpose, model shape, and lock semantics.
 
 ### Coupling
 - Intake now owns its own email compose + send path. The Graph API call in
-  `intake/views.py::send_contract_email` duplicates the pattern from
-  `processing/views.py::send_contract_email` intentionally to avoid coupling.
+  `intake/views.py::send_contract_email` duplicates the retired processing
+  app's email send pattern intentionally to avoid coupling.
   This duplication is a known tech-debt candidate for a future shared
   `contracts.services.graph_mail` helper — do not resolve that refactor
   without a separate prompt.

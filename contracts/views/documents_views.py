@@ -40,7 +40,11 @@ def _contract_for_request(request, contract_id: int) -> Contract:
 
 
 def _idiq_for_request(request, idiq_id: int):
-    """Fetch an IdiqContract, enforcing login but no company filter (IdiqContract has no company FK)."""
+    """
+    Fetch an IdiqContract with no company filter. IDIQs are global for now:
+    every IDIQ that predates the 2026-06 `company` column was stamped
+    company 1. See company_scope.COMPANY_PATHS before scoping this.
+    """
     from contracts.models import IdiqContract
     return get_object_or_404(IdiqContract, pk=idiq_id)
 

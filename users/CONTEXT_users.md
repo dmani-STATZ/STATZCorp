@@ -112,9 +112,10 @@ efresh_token/expires_at per user; is_expired and refresh helpers keep the token 
 - **User settings:** /users/settings/ajax/save/ (`ajax_save_setting`) lets JS write UserSetting values after consulting UserSettingState (used by the theme toggle). The old settings pages and read endpoints were removed in the 2026-10-19 dead-code cleanup.
 - **Company/context:** The ActiveCompanyMiddleware (with contracts.Company, UserCompanyMembership, and UserSettings) keeps 
 equest.active_company current. /users/switch-company/ enforces membership before writing ctive_company_id to the session and settings. Context processors expose ctive_company, vailable_companies, preferences, and unread message counts to templates.
-- **Portal/dashboard APIs:** /users/portal/sections/ lists sections for all users (GET) and permits superusers to create/update (PortalSectionForm). Resources are upserted/deleted via /portal/resources/... respecting section editors and restricting file uploads to superusers. Events can be created via /portal/events/create/; the portal_event_feed endpoint returns upcoming events (expanding recurrences via _expand_recurrences). Event operations (detail/update/delete, attachments) are organizer-bound, with JSON payloads and forms ensuring validation. /portal/nlp-schedule/ parses natural language text, stores NaturalLanguageScheduleRequest, optionally auto-creates WorkCalendarEvent, and auto-inserts a ScheduledMicroBreak. /portal/microbreaks/*, /portal/events/export/csv/, /portal/events/import/sharepoint/, and /users/sharepoint-import-ui/ round out the async UX for schedule management.
+- **Portal/dashboard APIs:** /users/portal/sections/ lists sections for all users (GET) and permits superusers to create/update (PortalSectionForm). Resources are upserted/deleted via /portal/resources/... respecting section editors and restricting file uploads to superusers. Events can be created via /portal/events/create/; the portal_event_feed endpoint returns upcoming events (expanding recurrences via _expand_recurrences). Event operations (detail/update/delete, attachments) are organizer-bound, with JSON payloads and forms ensuring validation. /portal/nlp-schedule/ parses natural language text, stores NaturalLanguageScheduleRequest, optionally auto-creates WorkCalendarEvent, and auto-inserts a ScheduledMicroBreak. /portal/microbreaks/*, /portal/events/export/csv/, /portal/events/import/sharepoint/, and /users/portal/events/import/ui/ round out the async UX for schedule management.
 - **System messaging:** /users/messages/ lists SystemMessage rows, /users/messages/create/ lets staff build notifications, /mark-read/ + /mark-all-read/ update statuses, and /unread-count/ powers the badge shown by the context processor.
 - **Permissions:** /users/permission-denied/ renders a reusable error page.
+- **User Access (superuser only):** /users/access/ lists users (search, active/disabled filter); /users/access/new/ provisions a Microsoft sign-in account (unusable password, never superuser); /users/access/<id>/ edits email/name/staff, app grants (all `AppRegistry` rows, inactive ones badged), and training `UserAccount` CMMC types, and shows derived Arctic Wolf status; POST /disable/ and /reactivate/ flip `is_active` (grants and training history kept). Linked from the Workspace Settings modal next to Admin Console. Service: `users/user_access.py`.
 
 ## 7. Templates and UI Surface Area
 - Authentication UIs live in 	emplates/users/ (login.html, logout.html, 
@@ -164,7 +165,7 @@ equests, openpyxl, and optionally dateutil/python-dateutil (fall-back). The port
 - Microsoft auth: /users/microsoft/login/, /users/microsoft/auth-callback/.
 - System messages: /users/messages/, /users/messages/create/, /users/messages/mark-read/<pk>/, /users/messages/mark-all-read/, /users/messages/unread-count/.
 - Portal APIs: /users/portal/sections/ (GET lists, POST upserts, /sections/<id>/delete/), /users/portal/resources/ (upsert/delete), /users/portal/events/create/, /users/portal/events/import/sharepoint/ (POST calls sync_sharepoint_calendar() and returns JSON sync stats: fetched, created, updated, skipped, errors), /users/portal/events/import/ui/, /users/portal/events/export/csv/, /users/portal/events/feed/, /users/portal/events/<id>/detail/, /users/portal/events/<id>/attachments/upsert/, /users/portal/events/attachments/<id>/delete/, /users/portal/events/<id>/update/, /users/portal/events/<id>/delete/, /users/portal/nlp-schedule/, /users/portal/microbreaks/create/, /users/portal/microbreaks/feed/.
-- SharePoint UI: /users/sharepoint-import-ui/ (staff-only, renders a form to call the endpoint above).
+- SharePoint UI: /users/portal/events/import/ui/ (staff-only, renders a form to call the endpoint above).
 
 ## 13. Permissions / Security Considerations
 - Most views use the STATZWeb.decorators.login_required wrapper so toggling settings.REQUIRE_LOGIN flips access across the app.
@@ -184,10 +185,10 @@ equest.user is the event creator. Superusers cannot edit others’ events.
 - Signals automatically create UserSettingState rows on User.post_save, giving new users the same default preferences without extra jobs.
 
 ## 15. Testing Coverage
-users/tests.py is a stub (TestCase with “Create your tests here”), so there is currently no automated test coverage tied to any of the app’s controllers, forms, APIs, or models.
+`users/tests.py` holds `PortalPageTests`: four smoke tests that the calendar, resources and announcements portal pages and the DIBBS notices page render. `users/test_user_access.py` holds `UserAccessTests`, 22 tests that cover the access gate: anonymous redirects, non-superuser denial, grant and revoke, disable and reactivate, Microsoft sign-in provisioning, the settings list and create forms, and training-entry and certificate-download rights.
 
 ## 16. Migrations / Schema Notes
-- Eleven migrations exist (0001–0011). The early ones (0002–0005) iterate on AppPermission/AppRegistry, 0006 adds user settings, 0007 introduces OAuth tokens, 0008 adds system messages, 0009 adds UserCompanyMembership, and 0010/0011 create the portal/calendar models (sections, resources, tasks, events, recurrence, attachments).
+- Fourteen migrations exist (0001–0014). The early ones (0002–0005) iterate on AppPermission/AppRegistry, 0006 adds user settings, 0007 introduces OAuth tokens, 0008 adds system messages, 0009 adds UserCompanyMembership, 0010/0011 create the portal/calendar models (sections, resources, tasks, events, recurrence, attachments), 0012 adds the SharePoint sync fields to calendar events, 0013 adds the release-note tables, and 0014 renames the release-note publish index.
 - Constraints: AppPermission and AppRegistry enforce uniqueness on (user, app) and pp_name, UserSetting enforces setting names, UserCompanyMembership enforces one row per (user, company) while is_default is normalized in save(), UserOAuthToken enforces (user, provider) uniqueness.
 - The portal models declare custom ordering/indexes (e.g., WorkCalendarEvent indexes on start_at and organizer, ScheduledMicroBreak ordered by start_at). The models also embed JSON blobs for metadata (PortalSection.configuration, WorkCalendarEvent.metadata, ScheduledMicroBreak.notes).
 
@@ -209,7 +210,7 @@ egister.html template never renders unless another view uses it.
 
 ## 19. Quick Reference
 - **Primary models:** AppRegistry/AppPermission, UserSetting/UserSettingState, UserOAuthToken, Announcement, PortalSection/PortalResource, WorkCalendarTask, WorkCalendarEvent (+ recurrence/attachments/attendance/reminders), NaturalLanguageScheduleRequest, CalendarAnalyticsSnapshot, ScheduledMicroBreak, UserCompanyMembership, SystemMessage.
-- **Main URLs:** /users/login/, /users/microsoft/login/, /users/permission-denied/, /users/portal/events/feed/, /users/messages/, /users/sharepoint-import-ui/.
+- **Main URLs:** /users/login/, /users/microsoft/login/, /users/permission-denied/, /users/portal/events/feed/, /users/messages/, /users/portal/events/import/ui/.
 - **Key templates:** 	emplates/users/login.html, system_messages.html, create_message.html, and the password-reset/OAuth templates under 	emplates/users/.
 - **Key dependencies:** Microsoft MSAL (msal + 
 equests), openpyxl for SharePoint import, optional python-dateutil, Django auth/password reset stack, and suppliers.openrouter_config for AI-model defaults.

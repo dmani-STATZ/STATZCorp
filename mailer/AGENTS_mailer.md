@@ -6,7 +6,7 @@ Safe-edit guidance for the `mailer` backend (campaign management, CSV import, AI
 
 ## 2. App Scope
 **Owns:**
-- `Campaign`, `CampaignRecipient`, `CampaignFollowUp`
+- `Campaign`, `CampaignRecipient`, `CampaignFollowUp`, `CampaignAttachment`
 - Email AI generation logic (`tasks/generate_ai.py`)
 - Background dispatchers (`tasks/dispatch_campaigns.py`, `tasks/dispatch_followups.py`)
 - Dynamic audience queries (`services/audience_builder.py`)

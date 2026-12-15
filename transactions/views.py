@@ -3,6 +3,9 @@ from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse
 from django.views.decorators.http import require_GET
 from django.contrib.contenttypes.models import ContentType
+from django.http import Http404
+
+from contracts.services.company_scope import instance_in_company, is_company_scoped, scoped
 
 from .models import Transaction
 from .forms import TransactionForm, EditFieldForm
@@ -10,11 +13,62 @@ from .field_types import get_field_info, get_fk_label, WIDGET_FK_AUTOCOMPLETE, F
 from .utils import get_field_value_display, set_field_value, get_display_value
 
 
+def _triples(app_label, model, fields):
+    return {(app_label, model, field) for field in fields}
+
+
+# Every (app_label, model, field) a template opens with openTransactionsEditModal.
+# A field missing here cannot be read or written through transaction_edit_field.
+EDITABLE_FIELDS = frozenset(
+    _triples("contracts", "clin", (
+        "item_number", "item_type", "clin_po_num", "ia", "fob", "nsn",
+        "due_date", "order_qty", "uom", "unit_price", "item_value",
+        "supplier", "supplier_due_date", "special_payment_terms",
+        "price_per_unit", "quote_value", "ship_qty", "ship_date", "pod_date",
+        "paid_amount", "paid_date", "wawf_payment", "wawf_recieved",
+        "wawf_invoice", "special_payment_terms_paid",
+    ))
+    | _triples("contracts", "contract", (
+        "contract_number", "po_number", "buyer", "award_date", "due_date",
+        "sales_class", "solicitation_type", "contract_type", "nist", "status",
+        "contract_value", "plan_gross", "planned_split",
+    ))
+    | _triples("contracts", "contractlevelcharge", (
+        "label", "supplier", "estimated_amount", "billed_paid_amount",
+        "payment_date", "invoice_number",
+    ))
+    | _triples("suppliers", "supplier", (
+        "name", "cage_code", "dodaac", "allows_gsi", "supplier_type", "prime",
+        "is_packhouse", "business_phone", "primary_phone", "business_email",
+        "primary_email", "website_url", "probation", "conditional", "archived",
+        "iso", "ppi", "special_terms",
+    ))
+)
+
+def _require_object_in_company(request, model_class, object_id):
+    """
+    404 unless ``object_id`` is visible under the active company. Global models
+    (Supplier, ...) always pass. A deleted company-owned row also 404s, since
+    its owner can no longer be checked.
+    """
+    if model_class is None or not is_company_scoped(model_class):
+        return
+    company = getattr(request, "active_company", None)
+    if not scoped(model_class._default_manager.all(), company).filter(pk=object_id).exists():
+        raise Http404("Record not found")
+
+
+CLIN_SHIPMENT_MONEY_FIELDS = frozenset({"paid_amount", "wawf_payment"})
+# CLIN payment dates are rollups (MAX of the shipments) once a CLIN has shipments.
+CLIN_SHIPMENT_DATE_FIELDS = frozenset({"paid_date", "wawf_recieved"})
+
+
 @login_required
 @require_GET
 def transaction_list(request, content_type_id, object_id):
     """List all transactions for a given object (e.g. a contract). For modal or inline."""
     ct = get_object_or_404(ContentType, pk=content_type_id)
+    _require_object_in_company(request, ct.model_class(), object_id)
     transactions = (
         Transaction.objects.filter(content_type=ct, object_id=object_id)
         .select_related("user")
@@ -32,6 +86,9 @@ def transaction_list(request, content_type_id, object_id):
 def transaction_detail(request, pk):
     """Detail of one transaction for the modal body (form with typed old/new value)."""
     transaction = get_object_or_404(Transaction.objects.select_related("user"), pk=pk)
+    _require_object_in_company(
+        request, transaction.content_type.model_class(), transaction.object_id
+    )
     form = TransactionForm(
         content_type_id=transaction.content_type_id,
         field_name=transaction.field_name,
@@ -121,12 +178,19 @@ def transaction_edit_field(request, content_type_id, object_id, field_name):
     POST: Validate, update model field, create Transaction, return JSON for page update.
     """
     ct = get_object_or_404(ContentType, pk=content_type_id)
+    if (ct.app_label, ct.model, field_name) not in EDITABLE_FIELDS:
+        return JsonResponse(
+            {"success": False, "error": "This field cannot be edited here."},
+            status=400,
+        )
     model_class = ct.model_class()
     if not model_class:
         return JsonResponse({"success": False, "error": "Unknown model"}, status=404)
     try:
         instance = model_class.objects.get(pk=object_id)
     except model_class.DoesNotExist:
+        return JsonResponse({"success": False, "error": "Record not found"}, status=404)
+    if not instance_in_company(instance, getattr(request, "active_company", None)):
         return JsonResponse({"success": False, "error": "Record not found"}, status=404)
 
     try:
@@ -139,6 +203,45 @@ def transaction_edit_field(request, content_type_id, object_id, field_name):
         return JsonResponse({"success": False, "error": "Field not supported"}, status=400)
 
     if request.method == "POST":
+        if (
+            model_class.__name__ == "Clin"
+            and field_name == "pod_date"
+            and instance.shipments.exists()
+        ):
+            return JsonResponse(
+                {
+                    "success": False,
+                    "error": (
+                        "POD Date is derived from the shipments. "
+                        "Edit the shipment's POD Date in the Shipments popup."
+                    ),
+                },
+                status=400,
+            )
+        if (
+            model_class.__name__ == "Clin"
+            and field_name in CLIN_SHIPMENT_MONEY_FIELDS
+            and instance.shipments.exists()
+        ):
+            return JsonResponse(
+                {
+                    "success": False,
+                    "error": "This CLIN has shipments. Edit Paid / Customer Pay on the shipments.",
+                },
+                status=400,
+            )
+        if (
+            model_class.__name__ == "Clin"
+            and field_name in CLIN_SHIPMENT_DATE_FIELDS
+            and instance.shipments.exists()
+        ):
+            return JsonResponse(
+                {
+                    "success": False,
+                    "error": "This CLIN has shipments. Edit dates on the shipments.",
+                },
+                status=400,
+            )
         form = EditFieldForm(
             content_type_id=content_type_id,
             field_name=field_name,

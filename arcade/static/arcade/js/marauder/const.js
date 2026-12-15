@@ -161,6 +161,10 @@ export const BOSS_EVERY_M = 1500;         // Corporate Enforcer cadence, in mete
 // full screen of fodder.
 export const BOSS_CLEAR_WAIT_S = 8;       // max pre-boss quiet window (seconds)
 export const BOSS_CLEAR_THRESHOLD = 5;    // enemy count that ends the wait early
+// Failsafe: waves normally pause while a boss is alive ("the Enforcer is a
+// duel"). If a fight drags past this, waves resume so a run can never stall
+// on a boss the player can't (or won't) kill.
+export const BOSS_DUEL_MAX_S = 45;
 
 // -----------------------------------------------------------------------------
 // Loot drop rate  [independent of the difficulty ramps above]
@@ -192,3 +196,89 @@ export const CAP_PARTICLE = 384;
 // NOTE: PLAYER_ACCEL, FACTION_PLAYER and FACTION_ENEMY were removed here —
 // they were declared but imported by nothing. PLAYER_ACCEL in particular was
 // a decoy: the real movement feel is PLAYER_STIFFNESS / PLAYER_DAMPING above.
+
+
+// -----------------------------------------------------------------------------
+// Feedback / "juice"  (client-only, render + UX timing; NOT mirrored server-side)
+//
+// None of these touch gameplay math or the seeded RNG stream. Screen shake
+// uses Math.random() on purpose: it's render-only, and pulling it from rng.js
+// would shift every later gameplay roll and break same-seed reproducibility.
+// -----------------------------------------------------------------------------
+export const SHAKE_ON_HIT = 0.55;          // shake intensity when the player takes hull damage
+export const SHAKE_ON_DEATH = 1.0;
+export const SHAKE_ON_BOSS_KILL = 0.8;
+export const SHAKE_DECAY = 2.2;            // intensity lost per second
+export const SHAKE_MAX_PX = 5;             // pixel offset at intensity 1.0
+export const DAMAGE_FLASH_S = 0.35;        // red screen-edge flash after a hit
+export const ENEMY_HIT_FLASH_S = 0.06;     // white flash on an enemy that took damage but survived
+export const POPUP_SECONDS = 1.1;          // pickup label lifetime
+export const POPUP_MAX = 6;                // oldest label drops off past this
+export const DEATH_OVERLAY_DELAY_MS = 1400; // let the explosion play before the game-over panel
+export const MOVE_HINT_SECONDS = 6;        // "HOLD LEFT MOUSE TO FIRE" hint at run start
+
+
+// -----------------------------------------------------------------------------
+// Kill combo  [SERVER: COMBO_MAX_MULT feeds MAX_POINTS_PER_KILL]
+//
+// Kills within COMBO_WINDOW_S of each other chain. Every COMBO_STEP kills adds
+// COMBO_STEP_MULT to the score multiplier on NON-BOSS kills, capped at
+// COMBO_MAX_MULT. Taking hull damage (not a shield hit) breaks the chain.
+// Bosses advance the counter but never get the combo multiplier -- that's what
+// keeps the server's per-boss ceiling at points x bounty only.
+// -----------------------------------------------------------------------------
+export const COMBO_WINDOW_S = 2.4;
+export const COMBO_STEP = 10;
+export const COMBO_STEP_MULT = 0.5;
+export const COMBO_MAX_MULT = 3;        // [SERVER]
+
+
+// -----------------------------------------------------------------------------
+// Expanded roster
+//
+// Unlocks are in seconds of run time, after the opening ramp above. Roll order
+// in director.js is hauler -> turret -> splitter -> kamikaze -> skiff -> scout,
+// each a chance() roll once unlocked and affordable.
+// -----------------------------------------------------------------------------
+export const KAMIKAZE_UNLOCK_S = 35;    // Debt Collector: telegraphed dash
+export const KAMIKAZE_CHANCE = 0.3;
+export const KAMIKAZE_LOCK_S = 0.7;     // red tell before the dash
+export const KAMIKAZE_DASH_SPEED = 250;
+
+export const TURRET_UNLOCK_S = 70;      // Toll Booth: slow ring-shot emplacement
+export const TURRET_CHANCE = 0.2;
+export const MAX_TURRETS_PER_WAVE = 1;
+export const TURRET_RING = 8;
+
+export const SPLITTER_UNLOCK_S = 100;   // Shell Company: splits into shards on death
+export const SPLITTER_CHANCE = 0.25;
+export const SPLITTER_SHARDS = 3;
+
+export const MID_LOOT_CHANCE = 0.35;    // "mid" loot tier (turrets)
+
+
+// -----------------------------------------------------------------------------
+// Bosses
+//
+// Bosses rotate in BOSS_ORDER at each BOSS_EVERY_M milestone. After a full
+// cycle they come back with BOSS_HP_GROWTH more HP per completed cycle.
+// Below BOSS_PHASE2_FRAC of max HP a boss goes into OVERDRIVE (phase 2).
+// Boss point values live in enemies.js and are [SERVER]-mirrored as
+// MAX_BOSS_POINTS (the highest one) in services_marauder.py.
+// -----------------------------------------------------------------------------
+export const BOSS_ORDER = ["enforcer", "liquidator", "takeover"];
+export const BOSS_HP_GROWTH = 0.3;
+export const BOSS_PHASE2_FRAC = 0.5;
+
+
+// -----------------------------------------------------------------------------
+// New weapons + hangar effects
+// -----------------------------------------------------------------------------
+// Bosses hover ~230px above a ship sitting in the lower third, so both ranges
+// below must clear that or the weapon can't touch a boss (and a boss you can't
+// kill stalls the run: waves pause during a boss fight). Found by the self-test bot.
+export const ARC_RANGE = 280;           // Arc Lender: first-target search radius
+export const ARC_CHAIN_RANGE = 80;      // max hop between chained targets
+export const FLAK_FUSE_S = 1.05;        // shell flies ~250px before bursting on its own
+export const MAGNET_PULL = 170;         // px/s crates move toward you inside magnet range
+export const EMP_CAP_ABOVE_START = 4;   // nuke pickups can stack this far over your starting EMP

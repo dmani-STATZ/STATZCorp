@@ -11,7 +11,9 @@ this file is not a repeat of it.
 - **Owns:** all quoting workflow data — `QuoteSolicitation`, `QuoteSupplierNSN`,
   `QuoteSupplierFSC`, `QuoteCapabilityImport`, `QuoteSolicitationMatch`, `QuoteRFQ`,
   `QuoteSupplierQuote`, `QuotePackhouseRFQ`, `QuoteBid`, `QuoteEmail`, `QuoteEmailAttachment`,
-  `QuoteEmailSolLink`, `BidOutcome`. All `quote_*` tables.
+  `QuoteEmailSolLink`, `BidOutcome`, the FLIS snapshot (`QuoteFlisLoad` / `QuoteFlisPart` / `QuoteFlisCage`)
+  and supplier leads (`QuoteSupplierLead`, `QuoteLeadContact`, `QuoteLeadActivity`, `QuoteCageExclusion`).
+  All `quote_*` tables.
 - **Owns operationally:** solicitation pipeline state, supplier matching, RFQ dispatch,
   supplier quote entry and cost buildup, bid staging, BQ file generation, post-award
   reconciliation and the "Our Bids" analytics.
@@ -137,6 +139,26 @@ permission gating silently stops applying.
 - Chip styling in dark mode: `text-bg-light` stays bright white, so classification chips use
   `bg-body-secondary text-body border`.
 
+### NSN Sources and supplier leads (`services/nsn_sources.py`, `services/leads.py`, `load_flis`)
+- **Lead / contact / activity / exclusion writes go only through `services/leads.py`.** No
+  `QuoteSupplierLead.objects.create` (or update) in a view, task, admin or another app.
+- **FLIS rows are written only by `load_flis`** (`services/flis_load.py`). Readers use the one CURRENT load and
+  never read RUNNING / SUPERSEDED / FAILED rows. Never cast a NIIN to int. Match CSV columns by header name.
+  Don't raise `MAX_PART_ROWS`, load more FLIS columns / files, or change keep rules without a decision.
+- **Lead tables never FK `dibbs`** (SOL / NSN are strings) and never FK `suppliers.Supplier`. "In the directory"
+  is derived from `Supplier.cage_code` on every read; never store it. `quote` never writes `Supplier` or `Contact`:
+  promotion is the rep using the supplier create page (`supplier_create_url` builds the prefill link).
+- **No SAM calls anywhere in this feature** (not `get_or_fetch_cage`, not `lookup_cage`). Names come from
+  `cage_names.resolve_cages` via `nsn_sources_display` (SAM cache → directory → FLIS company; never the AS file's
+  `company_name`). Tests patch both SAM functions to raise.
+- `QuoteLeadActivity` is append-only: no update / delete path, ever. STATUS entries are written only by `save_lead`.
+- Approved-source and award rows always show; only catalog-only rows are filtered, by one reason in the documented
+  order. Keep that logic in `_hidden_reason` and the codes in `services/flis_codes.py`.
+- `build_sources` is one bulk query per source (chunked at 500 for `__in`); a test asserts the Sources panel's
+  query count is the same for 5 and 25 rows. Don't add per-row queries in the service or the template.
+- The shell (`nsn_sources`) makes no service calls; panels load from `nsn_sources_panel`. The drawer fragment
+  (`leads/_drawer.html`) has no inline `<script>`; `nsn-sources.js` inserts only server-rendered HTML.
+
 ### The Phase 2 drawer form (`templates/quote/mailbox/inbox.html`)
 - **It is one form shared by every SOL in the message.** All per-SOL state goes through
   `snapshot()` / `applyDraft()` / `resetForm()` (field list: `TEXT_FIELDS`). Add a drawer input
@@ -224,6 +246,99 @@ permission gating silently stops applying.
 - The drawer JS keeps the request list in the fragment's `quoteDrawerData`; sends update it in place.
   Don't call `window.quoteMailbox.reload()` after a send: it re-fetches the fragment and wipes the
   rep's half-entered quote.
+
+### Email scan (`services/email_scan.py`, `services/email_scan_schema.py`)
+- **The scan never saves a quote.** It writes only `QuoteEmailScan`. Never call `save_supplier_quote` /
+  `update_supplier_quote` or touch `QuoteSupplierQuote.objects` in the `email_scan*` files or
+  `views/email_scan.py`. The rep reviews the prefilled tray and presses Save.
+- **Manual scan POST only queues** (`request_manual_scan` → `queued` row). The HTTP request must make
+  **zero** Claude calls. `email-scan.js` polls GET until the worker's `execute_scan` finishes.
+- **Claude only through `core.anthropic_client`**, imported lazily inside functions; Sonnet model for
+  new scans; call site `quote_email_scan`; `timeout=SCAN_TIMEOUT_SECONDS`. No `import anthropic`
+  anywhere in `quote`. Do not reintroduce Haiku or a two-level Normal → Deep mailbox flow.
+- **`execute_scan` re-checks `blocklist.find_code_block`** after claim and **before** cache, budget,
+  and Claude. Blocked → `failed` + triage `blocked`, no model call.
+- **Structured output is text JSON, not tools.** Forced `tool_choice`, `temperature`, prefill etc. 400 on
+  the 5.5 models. Read with `extract_text`, parse with `json.loads(parse_float=Decimal)`, then
+  `validate_extraction` (drops unknown keys, non-string leaves, oversize lists). Never use a raw model
+  value that did not pass the schema. Money is `Decimal`; unit cost is quantized to 5 dp.
+- **Supplier content is untrusted.** Send only this message's body text and its sniffed PDF / PNG / JPEG
+  attachments (plus .xlsx / .docx / .csv as text, only through `attachment_text.office_text`: type from
+  the bytes, zip size checked before opening, cached cell values only, output capped), framed by `<email_body>` / `<attachment>` tags with `UNTRUSTED_SENTENCE` in the system
+  prompt. Never send other messages, supplier records or SOL data to the model. Log only email id,
+  level, status, tokens and duration — never the body or extracted values at INFO or above.
+- **Budget is read-only:** `APIBudget.objects.filter(pk=1)`; a missing row means no budget. Don't call
+  `APIBudget.get()` (it creates the row, a `core` write).
+- **Load attachment bytes one at a time** (`values_list('content').first()` per row after a metadata
+  pass); never pull every `content` column at once, and no `transaction.atomic` around the call.
+- **Tray changes go through the draft machinery**: `applyScanPrefill` builds a `snapshot()`, sets values,
+  `applyDraft()`s it, then `renderLines()`. `resetForm()` clears scan marks. A prefill never fills over a
+  saved card, a draft (unless the rep pressed Scan), or a field the rep typed in.
+- Adding a tray target means changing `SCAN_TARGET_FIELDS` + `TRAY_INPUTS` (schema) and `SCAN_INPUTS`
+  (`quote-drawer.js`) together.
+- Worker gate: `email_scan.enabled()` reads `ScheduledTask` `process_quote_email_pipeline` `is_enabled`
+  only (not the Settings switch). Manual scans still require that row; GET/POST 404/503 when off.
+
+### Quote Agent (`services/agent.py`, `views/agent.py`; design `quote/docs/Agent.md`)
+- **The agent writes only `quote_agent_*` rows.** Never `QuoteSupplierQuote`, `QuoteEmailSolLink`, `QuoteRFQ`,
+  `QuoteSolicitation` status or claims, leads, capabilities, or another app's table, and it never sends mail.
+  A guard test (`test_agent...test_the_agent_module_has_no_write_send_or_ai_path`) fails on those names.
+- **No model call in the agent.** It works from completed `QuoteEmailScan` results. If a future job needs
+  Claude, it goes through `core.anthropic_client` with its own call site and budget check, same as the scan.
+- **The Phase 1 RFQ job (`services/agent_rfq.py`) never creates a `QuoteRFQ`, never calls `queue_rfqs` / any send,
+  and never moves a solicitation's status.** Draft emails come from `rfq.compose_message` on *unsaved* `QuoteRFQ`
+  objects. `QuoteAgentRfqPlan` is keyed by SOL number with no FK into `dibbs`, so the import-batch delete isn't
+  blocked. Don't add one. Award reads go through `supplier_research._award_queryset` (excludes faux awards).
+  Every plan read for the page (report, list, CSV) goes through `agent_rfq._in_scope` (ticked set-asides only).
+  The `codes` setting kind (`agent_rfq_set_asides`) stores sorted codes comma-joined and reads back a tuple.
+- **Shadow mode is the only mode.** Live mode (proposals shown to reps, Accept calls the real service as
+  the human) is a later phase. Don't surface proposals on rep pages until then.
+- The switch is the `agent_enabled` setting, read from the DB at the top of each run **and before each email**.
+  Keep both checks.
+- **Packhouse replies are status `packhouse`, never a supplier quote.** `_is_packhouse_reply` decides from the
+  request (our Pack/Ship / Packaging RFQ subject, or a `QuotePackhouseRFQ` answered by / sent to the sender for
+  those SOLs), never from `Supplier.is_packhouse` alone. The printed price is a lot total (pack price), never a
+  unit cost. `NON_QUOTE_STATUSES` keeps them out of every quote number.
+- Matching never counts a rep's manual email link as "SOL in email". Only text in the email, the scan, or an
+  automatic link does. That keeps the demo number honest.
+- **mssql-django keeps Meta ordering on GROUP BY queries** (Django's own compiler drops it, so SQLite tests pass).
+  Any `values(...).annotate(...)` on a model with `Meta.ordering` (e.g. `QuoteEmailScan`, `QuoteAgentProposal`)
+  needs an explicit `.order_by()` or production fails with SQL Server error 8127. Test with `qs.query.default_ordering`.
+- `__in` lookups go through `_chunks` (500). Line reads use `.values()` (never `select_related` on the
+  solicitation; it drags `pdf_blob`). List and CSV reads never load the email body.
+- Agent pages (both Shadow-mode tabs: page, drawer, export, rating, RFQ baseline) are open to anyone with the
+  Quotes app grant; `LoginRequiredMiddleware` is the gate, so don't add a per-view check there. That's the
+  dedicated Agent area only; the "don't surface proposals on rep pages" rule above still stands. **Turning a
+  job on/off (`agent_toggle`, `agent_rfq_toggle`) and the RFQ set-aside scope (`agent_rfq_set_asides`) are
+  superuser-only**: the view calls `_superuser` before the write, and the templates hide those forms behind
+  `request.user.is_superuser`. Never rely on the template alone. The drawer fragment has no inline
+  `<script>`, and supplier text is only ever auto-escaped.
+
+### Email pipeline (manual scan, block sender, mailbox UI)
+- **Block values are derived server-side** in `email_triage.block_sender` / `blocklist.add_block`. Never
+  trust a client-posted `value` (Settings or mailbox block modal).
+- **Polling** in `email-scan.js` uses `setTimeout` only (no `setInterval`), cancels on message switch,
+  stops after 15 minutes with a plain status line.
+- **Inbox triage** is one `QuoteEmailTriage` query per page (`email_id__in`); do not add per-row queries
+  in `mailbox_page` or the list template.
+- **Settings blocklist** endpoints are superuser-only; mailbox **Block sender** is any logged-in Quotes
+  user with a required reason.
+
+### Outbound mail and settings
+- **Every supplier-facing send goes through `services/outbound.send_supplier_mail`.** The only
+  module that may import the mail transport or call `send_mail_via_graph` is `services/outbound.py`.
+  A guard test (`test_outbound.TransportGuardTests`) fails the build otherwise.
+- **Test Mode fails closed and writes no business state.** To is the one test recipient, Cc and
+  Bcc are empty, and nothing is sent when that recipient is missing or is a supplier or contact
+  address. A test send does not touch `QuoteRFQ`, `QuoteSolicitation` or `QuotePackhouseRFQ`;
+  the only write is one `QuoteTestSend` row (also on a failed attempt, `ok=False`).
+- **`send_requests` reads Test Mode once** and passes that decision into `send_supplier_mail`, so
+  the duplicate-check skip and the redirect cannot disagree.
+- **Settings are read from the database on every use.** No cache, no module-level value. Adding a
+  setting is a `REGISTRY` entry in `services/app_settings.py` only: no migration, no template edit.
+  An unknown key raises `KeyError`. `scan_daily_spend_usd` is enforced in `email_scan.process_scan_queue`
+  (automatic scans only) from `APIUsageLog`; keep it read-only (never `APIBudget.get()`). `email_scan_enabled` is an editable switch (default off); turning it on needs the
+  confirmation tick and stamps `email_scan_enabled_at`. It is not the mailbox Scan quote flag.
 
 ## 5. Files That Commonly Need to Change Together
 
@@ -400,7 +515,7 @@ Sidebar, header, toast and modal systems are hands-off — add to them, do not r
 ## Links that open another tab
 Reference lookups reuse one named tab per destination instead of `_blank`:
 `statz_sam`, `statz_dla_cage`, `statz_entity`, `statz_sol_pdf`,
-`statz_dibbs_data`. Do **not** add `rel="noopener"` to these -- Chrome then
+`statz_dibbs_data`, `statz_nsn` (NSN Sources), `statz_dla_flis` (DLA FLIS reading room). Do **not** add `rel="noopener"` to these -- Chrome then
 opens an isolated tab it can never find by name again, and tabs pile up. Use
 named targets only for trusted destinations (.gov sites, our own pages); links
 to scraped or user-supplied URLs (notice links, company websites) stay

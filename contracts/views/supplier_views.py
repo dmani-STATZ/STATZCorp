@@ -772,6 +772,23 @@ class SupplierCreateView(CreateView):
     template_name = 'suppliers/supplier_form.html'
     form_class = SupplierForm
 
+    # GET query params the create form may be prefilled from (Quotes "Add to directory" on a lead).
+    # Only fields supplier_form.html renders; anything else in the query string is ignored.
+    PREFILL_FIELDS = ('name', 'cage_code', 'website_url', 'business_phone', 'business_email')
+
+    def get_initial(self):
+        initial = super().get_initial()
+        if self.request.method != 'GET':
+            return initial
+        form_fields = self.form_class.base_fields
+        for name in self.PREFILL_FIELDS:
+            value = (self.request.GET.get(name) or '').strip()
+            if not value or name not in form_fields:
+                continue
+            max_length = getattr(form_fields[name], 'max_length', None)
+            initial[name] = value[:max_length] if max_length else value
+        return initial
+
     def get_success_url(self):
         return reverse('suppliers:supplier_detail', kwargs={'pk': self.object.pk})
 

@@ -153,8 +153,11 @@ class MarauderSubmitTests(MarauderTestBase):
 
     def test_absurd_score_flagged_and_excluded(self):
         start = self._start()
-        # Within distance/kill bounds but score far above the analytic ceiling.
-        res = self._submit(self._payload(start, score=120000))
+        # Within distance/kill bounds but above the analytic ceiling, and under
+        # REJECT_FACTOR x ceiling so it lands in the FLAGGED band. Ceiling for
+        # the default payload (300m, 30 kills, no boss milestone) is
+        # 10*300 + 900*30 + 1000 = 31000.
+        res = self._submit(self._payload(start, score=45000))
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json()["run_status"], MarauderRun.STATUS_FLAGGED)
 
@@ -359,3 +362,150 @@ class MarauderCoreLogicTests(TestCase):
                 baseline,
                 f"checksum ignored field {field}",
             )
+
+
+
+# ---------------------------------------------------------------------------
+# Hangar + combat pass (2026-12-14)
+# ---------------------------------------------------------------------------
+
+from datetime import timedelta  # noqa: E402
+
+from arcade.services_marauder import (  # noqa: E402
+    HANGAR_CATALOG,
+    get_loadout,
+    get_upgrades,
+    verify_submission,
+)
+
+
+class MarauderHangarTests(MarauderTestBase):
+    def _profile(self, credits=0):
+        self.client.get(reverse("arcade:marauder_play"))
+        profile = PilotProfile.objects.get(user=self.user)
+        profile.credits = credits
+        profile.save()
+        return profile
+
+    def _post(self, name, body):
+        return self.client.post(
+            reverse(name), data=json.dumps(body), content_type="application/json"
+        )
+
+    def test_play_page_embeds_hangar_catalog(self):
+        res = self.client.get(reverse("arcade:marauder_play"))
+        self.assertEqual(res.status_code, 200)
+        self.assertContains(res, "Reinforced Plating")
+        self.assertContains(res, "mar-hangar-overlay")
+
+    def test_buy_deducts_credits_and_levels_up(self):
+        self._profile(credits=1000)
+        cost = HANGAR_CATALOG["hull"]["costs"][0]
+        res = self._post("arcade:marauder_hangar_buy", {"key": "hull"})
+        self.assertEqual(res.status_code, 200)
+        hangar = res.json()["hangar"]
+        self.assertEqual(hangar["upgrades"]["hull"], 1)
+        self.assertEqual(hangar["credits"], 1000 - cost)
+        profile = PilotProfile.objects.get(user=self.user)
+        self.assertEqual(profile.credits, 1000 - cost)
+        self.assertEqual(get_upgrades(profile), {"hull": 1})
+
+    def test_buy_rejects_insufficient_credits_without_charging(self):
+        self._profile(credits=10)
+        res = self._post("arcade:marauder_hangar_buy", {"key": "hull"})
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(res.json()["reason"], "insufficient_credits")
+        profile = PilotProfile.objects.get(user=self.user)
+        self.assertEqual(profile.credits, 10)
+        self.assertEqual(get_upgrades(profile), {})
+
+    def test_buy_stops_at_max_level(self):
+        self._profile(credits=10_000)
+        res = self._post("arcade:marauder_hangar_buy", {"key": "shield"})
+        self.assertEqual(res.status_code, 200)
+        res = self._post("arcade:marauder_hangar_buy", {"key": "shield"})
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(res.json()["reason"], "maxed")
+        profile = PilotProfile.objects.get(user=self.user)
+        self.assertEqual(profile.credits, 10_000 - HANGAR_CATALOG["shield"]["costs"][0])
+
+    def test_unknown_upgrade_rejected(self):
+        self._profile(credits=10_000)
+        res = self._post("arcade:marauder_hangar_buy", {"key": "infinite_lives"})
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(res.json()["reason"], "unknown_upgrade")
+
+    def test_hangar_endpoints_are_post_only(self):
+        self._profile()
+        self.assertEqual(self.client.get(reverse("arcade:marauder_hangar_buy")).status_code, 405)
+        self.assertEqual(self.client.get(reverse("arcade:marauder_hangar_loadout")).status_code, 405)
+
+    def test_locked_weapon_cannot_be_equipped(self):
+        self._profile()
+        res = self._post("arcade:marauder_hangar_loadout", {"weapon": "arc"})
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(res.json()["reason"], "locked")
+        self.assertEqual(PilotProfile.objects.get(user=self.user).loadout_weapon, "vulcan")
+
+    def test_unlock_equips_and_reequip_vulcan(self):
+        self._profile(credits=5000)
+        res = self._post("arcade:marauder_hangar_buy", {"key": "unlock_arc"})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["hangar"]["weapon"], "arc")
+        res = self._post("arcade:marauder_hangar_loadout", {"weapon": "vulcan"})
+        self.assertEqual(res.status_code, 200)
+        res = self._post("arcade:marauder_hangar_loadout", {"weapon": "arc"})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(PilotProfile.objects.get(user=self.user).loadout_weapon, "arc")
+
+    def test_run_start_carries_loadout(self):
+        self._profile(credits=5000)
+        self._post("arcade:marauder_hangar_buy", {"key": "emp"})
+        self._post("arcade:marauder_hangar_buy", {"key": "unlock_flak"})
+        start = self._start()
+        self.assertEqual(start["loadout"], {"upgrades": {"emp": 1, "unlock_flak": 1}, "weapon": "flak"})
+
+    def test_loadout_sanitizes_tampered_rows(self):
+        profile = self._profile()
+        profile.upgrades = '{"hull": 99, "bogus": 3, "emp": "x"}'
+        profile.loadout_weapon = "arc"  # not unlocked
+        profile.save()
+        loadout = get_loadout(profile)
+        self.assertEqual(loadout["upgrades"], {"hull": len(HANGAR_CATALOG["hull"]["costs"])})
+        self.assertEqual(loadout["weapon"], "vulcan")
+        profile.upgrades = "not json"
+        profile.save()
+        self.assertEqual(get_upgrades(profile), {})
+
+
+class MarauderScoreCeilingTests(TestCase):
+    def _grade(self, **stats):
+        started = (timezone.now() - timedelta(minutes=10)).isoformat()
+        base = {
+            "score": 0, "distance_m": 0, "duration_ms": 300_000, "credits_earned": 0,
+            "enemies_killed": 0, "wave_reached": 5, "max_weapon_tier": 3,
+        }
+        base.update(stats)
+        return verify_submission(started, base)
+
+    def test_boss_points_allowed_only_past_a_boss_milestone(self):
+        # 3000m = 2 boss milestones: 10*3000 + 900*50 + 2*5000 + 1000 = 86000.
+        status, _ = self._grade(score=85_000, distance_m=3000, enemies_killed=50)
+        self.assertEqual(status, MarauderRun.STATUS_VALID)
+        # Same score with no boss milestone reached is over the ceiling.
+        status, reason = self._grade(score=85_000, distance_m=1400, enemies_killed=50)
+        self.assertNotEqual(status, MarauderRun.STATUS_VALID)
+        self.assertEqual(reason, "score_high")
+
+
+class MarauderPageEscapingTests(MarauderTestBase):
+    def test_leaderboard_names_cannot_break_out_of_script_tag(self):
+        evil = User.objects.create_user(username="evil", first_name="</script><b>x", last_name="y")
+        MarauderRun.objects.create(
+            user=evil, seed="e" * 32, score=999, distance_m=100, duration_ms=60000,
+            credits_earned=0, enemies_killed=1, max_weapon_tier=1, wave_reached=1,
+            status=MarauderRun.STATUS_VALID, started_at=timezone.now(),
+        )
+        res = self.client.get(reverse("arcade:marauder_play"))
+        self.assertEqual(res.status_code, 200)
+        self.assertNotIn("</script><b>x", res.content.decode())

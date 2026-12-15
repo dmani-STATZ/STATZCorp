@@ -16,13 +16,6 @@
     border-left: 3px solid #fd7e14;
     border-right: 3px solid #fd7e14;
 }
-.btn-folder-explorer {
-    border-color: #F8D775 !important;
-}
-.btn-folder-explorer:hover {
-    border-color: #F8D775 !important;
-    background-color: rgba(248, 215, 117, 0.15) !important;
-}
 </style>
 {% endblock %}
 
@@ -61,9 +54,14 @@
     {# Section A — Contract header bar #}
     <div class="finance-audit-header-bar finance-audit-header-bar--{% if contract.status.description == 'Closed' %}closed{% elif contract.status.description == 'Canceled' %}canceled{% else %}open{% endif %} rounded-top px-3 py-3 mb-3">
         <div class="d-flex flex-column flex-lg-row align-items-lg-center justify-content-lg-between gap-3">
-            <div class="flex-grow-1 min-w-0">
-                <div class="fs-4 fw-bold text-body">{{ contract.contract_number }}</div>
-                <div class="small text-body-secondary text-truncate">
+            <div class="finance-audit-header-identity flex-grow-1">
+                <div class="d-flex flex-wrap align-items-center gap-2">
+                    <span class="fs-4 fw-bold text-body">{{ contract.contract_number }}</span>
+                    <span class="status-pill status-pill--{{ contract.status.description|lower|default:'unknown' }}">
+                        {{ contract.status.description|default:"Unknown" }}
+                    </span>
+                </div>
+                <div class="small text-body-secondary">
                     PO {{ contract.po_number|default:"—" }}
                     <span class="text-body-secondary">·</span>
                     {{ contract.buyer|default:"—" }}
@@ -82,47 +80,58 @@
                 </div>
             </div>
             <div class="d-flex flex-wrap gap-2 flex-shrink-0 align-items-center">
-                <span class="status-pill status-pill--{{ contract.status.description|lower|default:'unknown' }}">
-                    {{ contract.status.description|default:"Unknown" }}
-                </span>
-                {% if contract.status.description == "Open" %}
-                <a href="{% url 'contracts:contract_close' contract.pk %}?next={{ request.path|urlencode }}" class="btn btn-sm btn-outline-danger">Close Contract</a>
-                {% endif %}
-                <div class="btn-group" role="group" aria-label="Documents actions">
+                <div class="btn-group finance-audit-docs-group" role="group" aria-label="Contract documents">
                     <button type="button" onclick="openDocumentsBrowser({{ contract.id }})"
-                        class="d-inline-flex align-items-center justify-content-center gap-1 small fw-medium btn btn-outline-brand">
-                        <svg xmlns="http://www.w3.org/2000/svg" style="width: 22px; height: 22px; flex-shrink: 0;" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
-                            <rect x="6" y="5" width="11" height="14" rx="1"/>
-                            <rect x="4" y="3" width="11" height="14" rx="1" fill="white" stroke="currentColor"/>
-                            <line x1="7" y1="8" x2="12" y2="8" stroke-linecap="round"/>
-                            <line x1="7" y1="11" x2="12" y2="11" stroke-linecap="round"/>
-                            <line x1="7" y1="14" x2="10" y2="14" stroke-linecap="round"/>
+                        class="btn btn-sm btn-secondary">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="finance-audit-header-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                            <rect x="4" y="3" width="11" height="14" rx="1"/>
+                            <path d="M15 5h1a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-1"/>
+                            <line x1="7" y1="7.5" x2="12" y2="7.5"/>
+                            <line x1="7" y1="10.5" x2="12" y2="10.5"/>
+                            <line x1="7" y1="13.5" x2="10" y2="13.5"/>
                         </svg>
                         Documents
                     </button>
                     {% if explorer_uri %}
                     <button type="button"
-                            class="btn btn-sm btn-outline-secondary btn-folder-explorer"
-                            style="border-color: #F8D775;"
+                            class="btn btn-sm btn-secondary finance-audit-explorer-btn"
                             onclick="window.location.href='{{ explorer_uri }}'; return false;"
+                            aria-label="Open contract folder in Windows Explorer"
                             title="Open contract folder in Windows Explorer">
-                        📁
+                        <svg xmlns="http://www.w3.org/2000/svg" class="finance-audit-header-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                            <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+                        </svg>
                     </button>
                     {% else %}
-                    <span tabindex="0"
+                    {% with explorer_hint="File path needs updating — open Documents and click Save Path to Contract" %}
+                    <span class="finance-audit-explorer-wrap"
+                          id="finance-audit-explorer-unavailable"
+                          tabindex="0"
+                          role="button"
+                          aria-disabled="true"
+                          aria-label="Open contract folder in Windows Explorer"
+                          aria-describedby="finance-audit-explorer-hint"
                           data-bs-toggle="tooltip"
                           data-bs-placement="top"
-                          title="File path needs updating — open Documents and click Save Path to Contract">
+                          data-bs-title="{{ explorer_hint }}">
                         <button type="button"
-                                class="btn btn-sm btn-outline-secondary btn-folder-explorer"
+                                class="btn btn-sm btn-secondary finance-audit-explorer-btn"
                                 disabled
-                                style="pointer-events: none; border-color: #F8D775;">
-                            📁
+                                tabindex="-1"
+                                aria-hidden="true">
+                            <svg xmlns="http://www.w3.org/2000/svg" class="finance-audit-header-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+                            </svg>
                         </button>
                     </span>
+                    <span id="finance-audit-explorer-hint" hidden>{{ explorer_hint }}</span>
+                    {% endwith %}
                     {% endif %}
                 </div>
-                <button type="button" class="btn btn-sm btn-outline-secondary" id="btn-open-notes">Notes</button>
+                <button type="button" class="btn btn-sm btn-secondary" id="btn-open-notes">Notes</button>
+                {% if contract.status.description == "Open" %}
+                <a href="{% url 'contracts:contract_close' contract.pk %}?next={{ request.path|urlencode }}" class="btn btn-sm btn-outline-danger">Close Contract</a>
+                {% endif %}
                 <a href="{% url 'contracts:contract_management' contract.pk %}" class="btn btn-sm btn-primary">Back to Contract</a>
             </div>
         </div>
@@ -461,6 +470,7 @@
                             <th class="text-end">Order Qty</th>
                             <th class="text-end">Ship Date</th>
                             <th class="text-end">Ship Qty</th>
+                            <th class="text-end">POD Date</th>
                             <th class="text-end">Quote Value</th>
                             <th class="text-end">Paid</th>
                             <th class="text-end">Item Value</th>
@@ -472,14 +482,14 @@
                     {% if not clins and not level_charges %}
                     <tbody>
                         <tr>
-                            <td colspan="13" class="text-center text-body-secondary py-4">No CLINs found for this contract</td>
+                            <td colspan="14" class="text-center text-body-secondary py-4">No CLINs found for this contract</td>
                         </tr>
                     </tbody>
                     {% else %}
                     {% for group in supplier_groups %}
                     <tbody>
                       <tr class="table-secondary supplier-group-header">
-                        <td colspan="13" class="ps-2 py-1 fw-semibold small">
+                        <td colspan="14" class="ps-2 py-1 fw-semibold small">
                           {% if group.supplier %}
                             {{ group.supplier.name }}
                           {% else %}
@@ -526,6 +536,15 @@
                             <td class="text-end">{{ clin.order_qty|default:"—" }}</td>
                             <td class="text-end">{{ clin.ship_date|date:"m/d/Y"|default:"—" }}</td>
                             <td class="text-end">{{ clin.ship_qty|default:"—" }}</td>
+                            <td class="text-end">
+                                <button type="button"
+                                        class="btn btn-link p-0 js-open-clin-shipments-popup{% if clin.pod_status == 'partial' %} text-danger{% elif clin.pod_status == 'full' %} text-success{% endif %}"
+                                        data-clin-id="{{ clin.id }}"
+                                        data-popup-url="{% url 'contracts:clin_shipments_popup' clin.id %}"
+                                        title="POD: {% if clin.pod_status == 'full' %}complete{% else %}{{ clin.pod_status }}{% endif %}. Click to manage shipments.">
+                                    {{ clin.pod_date_display }}{% if clin.pod_status == 'full' %} ✓{% endif %}
+                                </button>
+                            </td>
                             <td class="text-end">
                                 <span role="button" tabindex="0" class="text-primary text-decoration-underline"
                                       data-clin="{{ clin.id }}" data-type="quote_value"
@@ -597,6 +616,7 @@
                                             title="CLIN-level cost (no shipment)">
                                         + cost
                                     </button>
+                                    <button type="button" class="btn btn-sm btn-outline-secondary js-open-clin-shipments-popup" data-clin-id="{{ clin.id }}" data-popup-url="{% url 'contracts:clin_shipments_popup' clin.id %}">Manage shipments</button>
                                     {% with slist=shipments_by_clin|get_item:clin.id %}
                                     {% if slist %}
                                     <button type="button" class="pill pill-partials partials-pill"
@@ -617,7 +637,7 @@
                             </td>
                         </tr>
                         <tr id="accordion-{{ clin.id }}" data-accordion-for="{{ clin.id }}" style="display:none;">
-                            <td colspan="13" style="padding: 0; border-top: none;">
+                            <td colspan="14" style="padding: 0; border-top: none;">
                                 <div style="display: flex; justify-content: flex-end;">
                                     <div style="width: 55%; padding: 8px 12px 8px 0;">
                                 {% with flist=clin.finance_lines_for_audit %}
@@ -664,7 +684,7 @@
                                 <div class="px-2 py-2 border-top small text-body-secondary">
                                     Finance costs: <span class="fl-footer-costs">${{ clin.finance_billed_sum|floatformat:2 }}</span>
                                     <span class="text-body-secondary">·</span>
-                                    Gross: <span class="fl-footer-gross">${{ clin.item_value|floatformat:2 }}</span>
+                                    Gross: <span class="fl-footer-gross">${{ clin.gross_before_finance|floatformat:2 }}</span>
                                     <span class="text-body-secondary">·</span>
                                     Adj gross: <span class="fl-footer-adj">${{ clin.adjusted_gross|floatformat:2 }}</span>
                                 </div>
@@ -685,13 +705,9 @@
                                 <td class="ps-4 small" colspan="2">
                                     <span class="shipment-name-display"
                                           data-shipment-id="{{ shipment.id }}"
-                                          data-counter="{{ forloop.counter }}"
+                                          data-fallback-label="{{ shipment.entry_label }}"
                                           title="Click to rename">
-                                        {% if shipment.name %}
-                                            {{ shipment.name }}
-                                        {% else %}
-                                            Shipment {{ forloop.counter }}
-                                        {% endif %}
+                                        {{ shipment.display_label }}
                                     </span>
                                 </td>
                                 <td class="text-muted small">{{ shipment.uom|default:"—" }}</td>
@@ -699,6 +715,7 @@
                                 <td class="text-end">—</td>
                                 <td class="text-end">{{ shipment.ship_date|date:"m/d/Y"|default:"—" }}</td>
                                 <td class="text-end">{{ shipment.ship_qty|default:"—" }}</td>
+                                <td class="text-end">{{ shipment.pod_date|date:"m/d/Y"|default:"—" }}</td>
                                 <td class="text-end">
                                     <span data-derived-field="quote_value"
                                           data-current-value="{{ shipment.quote_value|floatformat:2|default:'0.00' }}"
@@ -762,7 +779,7 @@
                                 data-clin-id="{{ clin.id }}"
                                 data-shipment-id="{{ shipment.id }}"
                                 style="display:none;">
-                                <td colspan="13" style="padding: 0; border-top: none; background: var(--bs-tertiary-bg);">
+                                <td colspan="14" style="padding: 0; border-top: none; background: var(--bs-tertiary-bg);">
                                     <div style="display: flex; justify-content: flex-end;">
                                         <div style="width: 55%; padding: 8px 12px 8px 0;">
                                             <div class="partial-finance-lines-container px-2 pt-2"
@@ -816,7 +833,7 @@
                             {% endfor %}
                             <tr class="partial-subtotals-row table-secondary small fw-semibold"
                                 data-subtotals-for="{{ clin.id }}">
-                                <td colspan="7" class="ps-4 text-end pe-2">Subtotals</td>
+                                <td colspan="8" class="ps-4 text-end pe-2">Subtotals</td>
                                 {% with sub=shipment_subtotals_by_clin|get_item:clin.id %}
                                 <td class="text-end" data-subtotal-field="quote_value">${{ sub.quote_value|floatformat:2|intcomma }}</td>
                                 <td class="text-end" data-subtotal-field="paid_amount">${{ sub.paid_amount|floatformat:2|intcomma }}</td>
@@ -828,7 +845,7 @@
                             </tr>
                         {% else %}
                             <tr class="partial-empty-hint">
-                                <td colspan="13" class="ps-4 py-2 text-body-secondary small border-0">
+                                <td colspan="14" class="ps-4 py-2 text-body-secondary small border-0">
                                     No shipments yet — use <strong>+ Shipment</strong> on the CLIN row, then log Paid / Customer Pay on the shipment.
                                 </td>
                             </tr>
@@ -851,6 +868,7 @@
                         <td>—</td>
                         <td>—</td>
                         <td>—</td>
+                        <td class="text-end">—</td>
                         <td class="text-end">
                           {% if charge.action_type == 'advance' %}
                             —
@@ -900,7 +918,7 @@
                       </tr>
                       {% endfor %}
                       <tr class="supplier-group-subtotal fw-semibold border-top">
-                        <td colspan="7" class="text-end small text-muted pe-2">
+                        <td colspan="8" class="text-end small text-muted pe-2">
                           {{ group.supplier.name|default:"No Supplier" }} Subtotal
                         </td>
                         <td class="text-end">${{ group.sub_quote|floatformat:2|intcomma }}</td>
@@ -918,7 +936,7 @@
                     {% endfor %}
                     <tfoot>
                       <tr class="grand-total-row fw-bold border-top-2">
-                        <td colspan="7" class="text-end pe-2">Grand Total</td>
+                        <td colspan="8" class="text-end pe-2">Grand Total</td>
                         <td class="text-end" data-totals-field="quote_value">${{ grand_quote|floatformat:2|intcomma }}</td>
                         <td class="text-end" data-totals-field="paid_amount">${{ grand_paid|floatformat:2|intcomma }}</td>
                         <td class="text-end" data-totals-field="item_value">
@@ -1072,8 +1090,12 @@
 <script src="{% static 'contracts/js/add_partial_modal.js' %}?v={% now 'U' %}"></script>
 <script src="{% static 'contracts/js/add_finance_line_modal.js' %}?v={% now 'U' %}"></script>
 <script src="{% static 'contracts/js/finance_audit_splits.js' %}?v={% now 'U' %}"></script>
+<script src="{% static 'contracts/js/clin_shipments_popup_opener.js' %}?v={% now 'U' %}"></script>
 <script>
 window.FINANCE_AUDIT_CONTRACT_ID = {{ contract.id }};
+window.onClinShipmentsChanged = function () {
+    window.__clinShipmentsDirty = true;
+};
 
 function openFinanceLinePaymentPopup(financeLineId, lineType, amountBilled) {
     fetch(`/contracts/api/finance-lines/${financeLineId}/payments/`)
@@ -1181,6 +1203,14 @@ function openDocumentsBrowser(contractId) {
 // On page load, update localStorage and follow-me the documents window
 // if it is already open from a previous contract.
 document.addEventListener('DOMContentLoaded', function() {
+    const unavailableExplorer = document.getElementById('finance-audit-explorer-unavailable');
+    if (unavailableExplorer) {
+        const hintId = unavailableExplorer.getAttribute('aria-describedby');
+        // Bootstrap uses the visible tooltip as the description until it closes.
+        unavailableExplorer.addEventListener('hidden.bs.tooltip', function () {
+            unavailableExplorer.setAttribute('aria-describedby', hintId);
+        });
+    }
     if (window.bootstrap && bootstrap.Tooltip) {
         document.querySelectorAll('[data-bs-toggle="tooltip"]').forEach(function (el) {
             try { bootstrap.Tooltip.getOrCreateInstance(el); } catch (e) { /* noop */ }
@@ -1234,7 +1264,7 @@ function refreshFinanceLinesForClin(clinId) {
             const adjGrossCell = document.querySelector(`[data-adj-gross-clin="${clinId}"]`);
             if (adjGrossCell) {
                 const adj = data.totals.adj_gross;
-                adjGrossCell.textContent = `$${adj.toFixed(2)}`;
+                adjGrossCell.textContent = `$${adj.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
                 adjGrossCell.className = adj > 0
                     ? 'text-end fw-semibold text-success'
                     : adj < 0 ? 'text-end fw-semibold text-danger'
@@ -1520,7 +1550,7 @@ function refreshClinRow(clinId) {
             function updateClinPaymentCell(fieldType, amount, hasShipments) {
                 const row = document.querySelector(`.clin-finance-audit-row[data-clin-id="${clinId}"]`);
                 if (!row) return;
-                const colIndex = fieldType === 'paid_amount' ? 8 : 10;
+                const colIndex = fieldType === 'paid_amount' ? 9 : 11;
                 const cell = row.cells[colIndex];
                 if (!cell) return;
                 const formatted = fmt(amount);
@@ -1567,6 +1597,20 @@ function refreshClinRow(clinId) {
                 }
             }
 
+            const podBtn = document.querySelector(
+                `.clin-finance-audit-row[data-clin-id="${clinId}"] .js-open-clin-shipments-popup`
+            );
+            if (podBtn && data.pod_status) {
+                const status = data.pod_status;
+                const label = data.pod_date || '—';
+                const titleStatus = status === 'full' ? 'complete' : status;
+                podBtn.textContent = status === 'full' ? `${label} ✓` : label;
+                podBtn.title = `POD: ${titleStatus}. Click to manage shipments.`;
+                podBtn.classList.remove('text-danger', 'text-success');
+                if (status === 'partial') podBtn.classList.add('text-danger');
+                if (status === 'full') podBtn.classList.add('text-success');
+            }
+
             if (!data.needs_unit_price) {
                 const setBtn = document.querySelector(
                     `.js-set-unit-price[data-clin-id="${clinId}"]`
@@ -1599,7 +1643,7 @@ window.financeShipmentsByClin = {
         {
             id: {{ shipment.id }},
             name: "{{ shipment.name|default:''|escapejs }}",
-            counter: {{ forloop.counter }},
+            label: "{{ shipment.display_label|escapejs }}",
             ship_date: "{{ shipment.ship_date|date:'m/d/Y'|default:'' }}",
         },
         {% endfor %}
@@ -2058,10 +2102,9 @@ window.financeShipmentsByClin = {
         if (!display || display.querySelector('input')) return;
 
         const shipmentId = display.dataset.shipmentId;
-        const counter = display.dataset.counter || '1';
+        const fallback = display.getAttribute('data-fallback-label') || '';
         const currentText = display.textContent.trim();
-        const storedName = currentText.indexOf('Shipment ') === 0 && currentText === ('Shipment ' + counter)
-            ? '' : currentText;
+        const storedName = fallback && currentText === fallback ? '' : currentText;
 
         const input = document.createElement('input');
         input.type = 'text';
@@ -2095,7 +2138,7 @@ window.financeShipmentsByClin = {
             .then(function(r) { return r.json(); })
             .then(function(data) {
                 if (data.success) {
-                    display.textContent = data.name || ('Shipment ' + counter);
+                    display.textContent = (data.name && String(data.name).trim()) || fallback;
                 } else {
                     display.innerHTML = originalHtml;
                     if (window.notify) window.notify('error', data.error || 'Failed to rename', 3000);

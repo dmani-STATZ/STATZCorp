@@ -2,10 +2,11 @@
 // scooped on contact. Effects follow the GDD economy.
 
 import {
-    VH, BOUNTY_MS, PLAYER_START_EMP,
+    VH, BOUNTY_MS, BOUNTY_SCORE_MULT, MID_LOOT_CHANCE, MAGNET_PULL,
     LOW_LOOT_CHANCE_BASE, LOW_LOOT_CHANCE_FINAL, LOOT_RAMP_SECONDS,
 } from "./const.js";
-import { WEAPON_ORDER } from "./weapons.js";
+import { WEAPON_ORDER, WEAPONS } from "./weapons.js";
+import { CRATE_TINT } from "./sprites.js";
 import { hitsPlayer } from "./collision.js";
 
 const KINDS = ["plating", "overclock", "nuke", "bounty"];
@@ -43,6 +44,11 @@ export function maybeDrop(game, e) {
         spawnPowerup(game, e.x, e.y, r.pick(["overclock", "nuke", "bounty", "plating"]));
         return;
     }
+    if (e.loot === "none") return;
+    if (e.loot === "mid") {
+        if (r.chance(MID_LOOT_CHANCE)) spawnPowerup(game, e.x, e.y, r.pick(KINDS));
+        return;
+    }
     // low tier -- chance ramps down from LOW_LOOT_CHANCE_BASE to
     // LOW_LOOT_CHANCE_FINAL; see lowLootChance() above.
     if (r.chance(lowLootChance(game.elapsed))) {
@@ -50,16 +56,24 @@ export function maybeDrop(game, e) {
     }
 }
 
+// Short on-screen label so the player knows what they just grabbed (the crate
+// tint alone is a 2x2 accent square -- unreadable mid-fight).
+function weaponLabel(game) {
+    return WEAPONS[game.weapon.type].short;
+}
+
 function applyPowerup(game, kind) {
     const p = game.player;
+    let label = "";
     switch (kind) {
         case "plating":
-            if (p.hull < p.maxHull) p.hull++;
-            else p.shield = true;                 // temporary 1-hit energy ring
+            if (p.hull < p.maxHull) { p.hull++; label = "+1 HULL"; }
+            else { p.shield = true; label = "SHIELD UP"; } // temporary 1-hit energy ring
             break;
         case "overclock":
             if (game.weapon.tier < 5) {
                 game.weapon.tier++;
+                label = `${weaponLabel(game)} T${game.weapon.tier}`;
             } else {
                 // At max tier: hand over a fresh archetype (kept engaging, never a
                 // dead pickup) and a credit bonus, per the GDD's max-tier payout.
@@ -67,16 +81,22 @@ function applyPowerup(game, kind) {
                 game.weapon.type = game.rng.pick(others);
                 game.weapon.tier = 3;
                 game.credits += 250 * game.creditMult();
+                label = `NEW GUN: ${weaponLabel(game)}`;
             }
             game.maxTier = Math.max(game.maxTier, game.weapon.tier);
             break;
-        case "nuke":
-            p.emp = Math.min(p.emp + 1, PLAYER_START_EMP + 4);
+        case "nuke": {
+            const cap = p.empCap;
+            label = p.emp < cap ? "+1 EMP" : "EMP FULL";
+            p.emp = Math.min(p.emp + 1, cap);
             break;
+        }
         case "bounty":
             game.bountyMs = BOUNTY_MS;
+            label = `x${BOUNTY_SCORE_MULT} BOUNTY`;
             break;
     }
+    if (label && game.notify) game.notify(label, CRATE_TINT[kind] || "#ffffff", p.x, p.y - 10);
     if (game.audio) game.audio.sfx("pickup");
 }
 
@@ -87,6 +107,15 @@ export function updatePowerups(game, dt) {
         const c = pool.active[i];
         c.px = c.x; c.py = c.y;
         c.y += c.vy * dt;
+        // Hangar Salvage Magnet: pull crates in once they're inside range.
+        if (game.magnetRadius > 0) {
+            const dx = p.x - c.x, dy = p.y - c.y;
+            const d = Math.hypot(dx, dy);
+            if (d > 0.5 && d < game.magnetRadius) {
+                c.x += (dx / d) * MAGNET_PULL * dt;
+                c.y += (dy / d) * MAGNET_PULL * dt;
+            }
+        }
         c.spin += dt * 3;
         if (hitsPlayer(p, c)) {
             applyPowerup(game, c.kind);

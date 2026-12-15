@@ -150,11 +150,16 @@
   </div>
 
   {# Entity URL #}
-  {% if entity.entity_url %}
+  {# website_href is built in the view: SAM sends the URL with or without a scheme. #}
+  {% if website_text %}
   <div style="margin-bottom: 1rem;">
     <div class="field-label">Website</div>
     <div class="field-value">
-      <a href="http://{{ entity.entity_url }}" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8;">{{ entity.entity_url }}</a>
+      {% if website_href %}
+      <a href="{{ website_href }}" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8;">{{ website_text }}</a>
+      {% else %}
+      {{ website_text }}
+      {% endif %}
     </div>
   </div>
   {% endif %}

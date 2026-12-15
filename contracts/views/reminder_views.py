@@ -15,6 +15,7 @@ from STATZWeb.decorators import conditional_login_required
 from contracts.services import reminders as reminder_service
 from contracts.views.documents_views import _contract_for_request
 from ..models import Reminder, Note
+from ..services.company_scope import get_scoped_or_404
 from ..forms import ReminderForm
 
 
@@ -28,7 +29,7 @@ def _request_is_ajax(request):
 def add_reminder(request, note_id=None):
     note = None
     if note_id:
-        note = get_object_or_404(Note, id=note_id)
+        note = get_scoped_or_404(request, Note, id=note_id)
     
     if request.method == 'POST':
         form = ReminderForm(request.POST)
@@ -336,7 +337,7 @@ def reminders_popup_edit(request, reminder_id):
     Handles the Edit Reminder form POST from the popup window.
     AJAX (X-Requested-With) returns JSON; otherwise redirects to default popup view.
     """
-    reminder = get_object_or_404(Reminder, id=reminder_id)
+    reminder = get_scoped_or_404(request, Reminder, id=reminder_id)
 
     if reminder.reminder_user != request.user and not request.user.is_staff:
         messages.error(request, 'You do not have permission to edit this reminder.')
@@ -361,7 +362,7 @@ def reminders_popup_edit(request, reminder_id):
 
 @conditional_login_required
 def toggle_reminder_completion(request, reminder_id):
-    reminder = get_object_or_404(Reminder, id=reminder_id)
+    reminder = get_scoped_or_404(request, Reminder, id=reminder_id)
     
     # Check if the user has permission to update this reminder
     if reminder.reminder_user != request.user and not request.user.is_staff:
@@ -395,7 +396,7 @@ def toggle_reminder_completion(request, reminder_id):
 
 @conditional_login_required
 def mark_reminder_complete(request, reminder_id):
-    reminder = get_object_or_404(Reminder, id=reminder_id)
+    reminder = get_scoped_or_404(request, Reminder, id=reminder_id)
     
     # Check if the user has permission to update this reminder
     if reminder.reminder_user != request.user and not request.user.is_staff:
@@ -423,7 +424,7 @@ def mark_reminder_complete(request, reminder_id):
 
 @conditional_login_required
 def edit_reminder(request, reminder_id):
-    reminder = get_object_or_404(Reminder, id=reminder_id)
+    reminder = get_scoped_or_404(request, Reminder, id=reminder_id)
     
     # Check if the user has permission to edit this reminder
     if reminder.reminder_user != request.user and not request.user.is_staff:
@@ -457,7 +458,7 @@ def edit_reminder(request, reminder_id):
 
 @conditional_login_required
 def delete_reminder(request, reminder_id):
-    reminder = get_object_or_404(Reminder, id=reminder_id)
+    reminder = get_scoped_or_404(request, Reminder, id=reminder_id)
     
     # Check if the user has permission to delete this reminder
     if reminder.reminder_user != request.user and not request.user.is_staff:

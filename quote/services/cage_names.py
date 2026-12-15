@@ -146,3 +146,16 @@ def workspace_display(cn: CageName | None, approved_source_name: str = '') -> di
         'is_ours': is_ours,
         'title': title,
     }
+
+
+def nsn_sources_display(cn: CageName | None, flis_company: str = '') -> dict:
+    """NSN Sources precedence: SAM, then directory (``resolve_cages``), then the DLA FLIS company.
+
+    The approved-source file's company name is deliberately not used here.
+    """
+    display = workspace_display(cn, '')
+    if not display['name'] and (flis_company or '').strip():
+        display['name'] = (flis_company or '').strip()
+        display['source'] = 'flis'
+        display['title'] = 'DLA FLIS CAGE file'
+    return display

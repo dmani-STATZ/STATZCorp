@@ -499,6 +499,10 @@ SUPPLIER_PORTAL_RATE_LIMIT_PER_MIN = int(
     os.environ.get("SUPPLIER_PORTAL_RATE_LIMIT_PER_MIN", "60") or "60"
 )
 
+# Public inventory API (statzcorp-com server-to-server, read-only)
+INVENTORY_API_KEY = os.environ.get("INVENTORY_API_KEY", "")
+INVENTORY_API_HMAC_SECRET = os.environ.get("INVENTORY_API_HMAC_SECRET", "")
+
 INTERNAL_IPS = ["127.0.0.1", "localhost"]
 
 # Logging configuration - Environment aware
@@ -555,6 +559,8 @@ if IS_PRODUCTION:
     }
 else:
     # Development logging (more verbose)
+    # FileHandler opens its file at dictConfig time; a clean checkout has no logs/.
+    (BASE_DIR / "logs").mkdir(exist_ok=True)
     LOGGING = {
         "version": 1,
         "disable_existing_loggers": False,

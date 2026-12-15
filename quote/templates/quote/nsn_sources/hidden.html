@@ -1,0 +1,42 @@
+{% extends "quote/base.html" %}
+
+{% block content %}
+<div class="page-heading mb-4">
+  <div>
+    <h1 class="page-title">Hidden companies</h1>
+    <p class="page-subtitle">CAGEs whose DLA-catalog-only rows are hidden on <a href="{% url 'quote:nsn_sources' %}">NSN Sources</a>. Approved sources and awardees always show. {% if request.user.is_superuser %}You can restore any of them.{% else %}Ask a superuser to restore one.{% endif %}</p>
+  </div>
+</div>
+
+<div class="card">
+  <div class="table-responsive">
+    <table class="table table-sm align-middle mb-0">
+      <thead>
+        <tr><th>CAGE</th><th>Reason</th><th>Hidden by</th><th>State</th><th></th></tr>
+      </thead>
+      <tbody>
+      {% for ex in exclusions %}
+        <tr>
+          <td class="font-monospace"><a href="{% url 'quote:supplier_research' %}?cage={{ ex.cage|urlencode }}" target="statz_entity">{{ ex.cage }}</a></td>
+          <td>{{ ex.reason }}</td>
+          <td class="small">{{ ex.created_by_label }} · {{ ex.created_at|date:"M j, Y" }}</td>
+          <td class="small">
+            {% if ex.is_active %}<span class="badge text-bg-secondary">Hidden</span>{% else %}Restored{% if ex.deactivated_by %} by {{ ex.deactivated_by.get_full_name|default:ex.deactivated_by.get_username }}{% endif %}{% if ex.deactivated_at %} · {{ ex.deactivated_at|date:"M j, Y" }}{% endif %}{% endif %}
+          </td>
+          <td class="text-end">
+            {% if ex.is_active and request.user.is_superuser %}
+            <form method="post" action="{% url 'quote:nsn_restore_cage' ex.pk %}" class="d-inline">
+              {% csrf_token %}
+              <button type="submit" class="btn btn-outline-secondary btn-sm">Restore</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="5" class="text-body-secondary">Nothing is hidden.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock content %}

@@ -28,6 +28,8 @@ The `products` app owns the canonical National Stock Number (NSN) catalog (`cont
 - `views.py` – `ObservatoryView`, `portal_search`, `NsnDetailView`, `nsn_logistics_update`, `SupplierNsnView`.
 - `management/commands/backfill_nsn_normalized.py` – idempotent recovery after raw SQL MERGE into `contracts_nsn` (skips / blanks overflow rows).
 - `management/commands/list_unnormalized_nsns.py` – rerunnable audit of `nsn_code` values that normalize to more than 13 characters.
+- `management/commands/load_flis_packaging.py` imports and publishes the DLA snapshot.
+- `flis_packaging.py` reads and formats the current DLA reference for the dossier.
 - `urls.py` – Portal routes plus shims to `contracts.views.NsnCreateView` / `NsnUpdateView` / `NsnSearchView`.
 - `admin.py` – Registers `Nsn` and `SupplierNSNCapability` with useful `list_display`/`search_fields` so staff can find records quickly.
 - `templates/products/nsn_edit.html` – Extends `contracts/contract_base.html`, shared by Create and Update (`{% if object %}` branches heading/submit). Renders the `NsnForm` sections (NSN info, description, notes), and re-uses `contracts/includes/simple_field.html` for consistent styling.
@@ -40,6 +42,26 @@ The `products` app owns the canonical National Stock Number (NSN) catalog (`cont
 - **`SupplierNSNCapability`:** The `supplier_nsn_capability` table that connects an `Nsn` to a `Supplier` and stores `lead_time_days`/`price_reference`. There are no extra methods, so the table is purely data with the M2M relationship on `Nsn`.
 
   **Deprecated in practice (as of 2026-04-26):** `SupplierNSNCapability` is not surfaced anywhere in the v1 NSN detail UI. The active source of truth for "which suppliers can supply this NSN" is `dibbs.ApprovedSource` — a daily DLA-published feed keyed by NSN code (string) and CAGE code (string), surfaced on the NSN detail page via `NsnDetailView.get_approved_sources_data`. `SupplierNSNCapability` is retained in the schema for backward compatibility, still registered in admin, and still wired through `Nsn.suppliers` (M2M `through=`), but it has no documented creation flow and no production data. Do not write new code that reads from it; do not delete it without a migration plan.
+
+### DLA FLIS packaging and freight
+
+- `FlisPackagingLoad` audits each monthly snapshot. The dossier reads the single CURRENT snapshot.
+- `FlisPackaging` joins the three packaging files by NIIN and PICA_SICA. It stores parsed decimal measurements, raw codes, and numeric values that could not be parsed.
+- `FlisFreight` stores one row per NIIN and ACTY_CD, including NMFC, subclass, description, and raw codes.
+- `load_flis_packaging` matches CSV columns by header and limits the load to NIINs found in the NSN catalog, DIBBS solicitation lines, or approved sources. It publishes the new snapshot after all inserts succeed and removes inactive snapshot rows in batches.
+- DLA figures cover a unit pack, which can contain multiple items. Code fields appear under their original headers. Reps can copy weight and dimensions into the existing modal and review them before saving.
+
+#### Monthly Azure SSH routine
+
+1. Drop `Freight_Packaging.zip` into `/home/flis/` in Kudu and let Kudu extract the four CSVs.
+2. In Azure SSH, run `python manage.py load_flis_packaging --dir /home/flis --by "<name>" --dry-run` and review the counts.
+3. Start the load in the background.
+
+   ```sh
+   nohup python manage.py load_flis_packaging --dir /home/flis --by "<name>" > /home/flis/packaging.log 2>&1 &
+   ```
+
+4. Check `/home/flis/packaging.log` for the CURRENT snapshot confirmation and remove the four extracted CSVs afterward.
 
 ## 6. Request / User Flow (NSN Portal)
 
@@ -54,8 +76,8 @@ The `products` app owns the canonical National Stock Number (NSN) catalog (`cont
 ### NSN Dossier (`/products/nsn/<pk>/`, `products:nsn_detail`)
 Panels (lazy-loaded dibbs/quote/contracts data via `nsn_query_variants`):
 1. Identity header — formatted NSN, FSC/NIIN, part/rev, duplicate badge.
-2. Logistics — read-only + **Edit logistics** modal → POST `products:nsn_logistics_update`.
-3. Approved sources — `ApprovedSource` deduped on `(approved_cage, part_number)`; one batched `Supplier` query; `NoQuoteCAGE` badges; orphan count footer.
+2. Logistics — our values followed by **DLA catalog (FLIS)**. **Copy to logistics** pre-fills available weight and dimensions in **Edit logistics** → POST `products:nsn_logistics_update`.
+3. Approved sources — `ApprovedSource` deduped on `(approved_cage, part_number)`; one batched `Supplier` query; orphan count footer.
 4. Contracts — `Clin` + `IdiqContractDetails` FKs to `Nsn`; plus `DibbsAwardMod.matched_contract` linkages (left column, below Approved Sources).
 5. Government purchase history (`NsnProcurementHistory`, 25 default, `?history=all`).
 6. Our activity — `SupplierQuote` + `DibbsAward`/`DibbsAwardMod`.
@@ -90,10 +112,10 @@ This app does not declare its own identity forms. The create/edit flow uses `con
 Business logic within `products` is limited to:
 - `AuditModel.save()` forcing `created_on`/`modified_on` timestamps and leveraging `auth.User` FKs to track editors.
 - The ManyToMany configuration between `Nsn` and `Supplier` via `SupplierNSNCapability`, which carries `lead_time_days` and `price_reference` but no custom methods.
-All other logic (search throttles, redirect decisions, JSON responses) lives in `contracts.views`. There are no services, selectors, or background jobs defined in this app.
+All other logic (search throttles, redirect decisions, JSON responses) lives in `contracts.views`. The FLIS loader runs manually, and the dossier uses a read-only FLIS selector.
 
 ## 11. Integrations and Cross-App Dependencies
-- `dibbs.models.ApprovedSource` is the active source of truth for NSN ↔ supplier relationships in the UI. `products.views.NsnDetailView.get_approved_sources_data` reads it via a lazy import (the `products → sales` direction is the only one that exists; `sales` does not import `products`). `ApprovedSource` joins to `Nsn` by string equality on `nsn` ↔ `nsn_code`, and to `Supplier` by string equality on `approved_cage` ↔ `cage_code`. There are no FKs in either direction.
+- `dibbs.models.ApprovedSource` is the active source of truth for NSN ↔ supplier relationships in the UI. `products.views.NsnDetailView.get_approved_sources_data` reads it via a lazy import (the `products → dibbs` direction is the only one that exists; `dibbs` does not import `products`). `ApprovedSource` joins to `Nsn` by string equality on `nsn` ↔ `nsn_code`, and to `Supplier` by string equality on `approved_cage` ↔ `cage_code`. There are no FKs in either direction.
 - `contracts.models.Clin` and `contracts.models.IdiqContractDetails` both FK to `products.Nsn`, so changing the `Nsn` schema will ripple through the contracts schema and migrations such as `0034`.
 - `contracts.views.nsn_views.NsnUpdateView`, `contracts.views.idiq_views.NsnSearchView`, `IdiqContractDetailsCreateView`, `IdiqContractDetailsDeleteView`, and `contracts.views.api_views` all import `Nsn`. The edit/search endpoints exposed here are actually defined in `contracts/views`, so this app must stay in sync with the contracts forms/templates.
 - `suppliers.Supplier` is referenced via the `suppliers` ManyToMany and the `SupplierNSNCapability` through table, so supplier deletions or migrations can affect capability rows.
@@ -120,13 +142,13 @@ No Celery tasks or periodic jobs. Management commands:
 - `list_unnormalized_nsns` — durable audit list of overflow / malformed `nsn_code` rows.
 
 ## 15. Testing Coverage
-`products/tests/test_nsn_utils.py`, `products/tests/test_search.py`, `products/tests/test_nsn_normalized.py`, and `products/tests/test_nsn_form.py` cover normalization utilities, the omnibox classifier, the `nsn_normalized` overflow guard on `save()`, `list_unnormalized_nsns`, and `NsnForm` / `NsnCreateView` dedup. Run:
+`products/tests/test_nsn_utils.py`, `products/tests/test_search.py`, `products/tests/test_nsn_normalized.py`, `products/tests/test_nsn_form.py`, and `products/tests/test_flis_packaging.py` cover normalization utilities, the omnibox classifier, the `nsn_normalized` overflow guard on `save()`, `list_unnormalized_nsns`, `NsnForm` / `NsnCreateView` dedup, and the FLIS packaging and freight CSV loads, `dossier_flis`, and the NSN dossier panel. Run:
 
 ```bash
-python manage.py test products.tests.test_nsn_utils products.tests.test_search products.tests.test_nsn_normalized products.tests.test_nsn_form
+python manage.py test products.tests.test_nsn_utils products.tests.test_search products.tests.test_nsn_normalized products.tests.test_nsn_form products.tests.test_flis_packaging
 ```
 ## 16. Migrations / Schema Notes
-`0001_initial.py` is the sole migration. It depends on `settings.AUTH_USER_MODEL` and `suppliers.0001_initial`.
+`0001_initial.py` is the base migration; five later migrations add packout fields, `nsn_normalized` and its backfill, dimension source notes, and FLIS packaging. It depends on `settings.AUTH_USER_MODEL` and `suppliers.0001_initial`.
 - `contracts_nsn` is created with the audit fields, descriptive columns, and is set as the table that `contracts` already expects (`db_table` is hardcoded to keep legacy SQL/views stable).
 - `supplier_nsn_capability` holds the `Nsn`/`Supplier` FKs plus optional `lead_time_days` and `price_reference`, and `Nsn.suppliers` is wired to use this through table.
 The migration uses `SeparateDatabaseAndState` to avoid touching the existing database state, which is a sign that the table names are intentionally locked.

@@ -1,5 +1,5 @@
 # AGENTS_users.md — `users` app
-> **Cross-app work?** Read `PROJECT_CONTEXT.md` first — it maps every app's ownership, shared infrastructure, and cross-boundary change rules for all 13 apps.
+> **Cross-app work?** Read `PROJECT_CONTEXT.md` first — it maps every app's ownership, shared infrastructure, and cross-boundary change rules for all 17 apps.
 
 ## 1. Purpose of This File
 
@@ -19,7 +19,7 @@ The `users` app is the **central identity, authentication, permissions, and work
 - Release notes (`ReleaseNote`, `ReleaseNoteAcknowledgement`) and the `import_release_notes` command
 - Portal dashboard APIs (sections, resources, events, tasks, micro-breaks)
 - Calendar and scheduling models (events, recurrences, attendance, NLP scheduling)
-- Two middleware classes (`LoginRequiredMiddleware`, `ActiveCompanyMiddleware`)
+- `ActiveCompanyMiddleware` (the login gate, `LoginRequiredMiddleware`, lives in `STATZWeb/middleware.py`)
 - Three global context processors (preferences, messages, active company)
 
 It does **not** own:
@@ -52,8 +52,8 @@ This app is **core infrastructure**. Changes here can break authentication, acce
 - Password forms (`PasswordChangeForm`, `PasswordSetForm`, `OAuthPasswordSetForm`) all enforce a minimum password length in Python — do not remove these checks
 
 ### Before changing middleware
-- Read `users/middleware.py` completely — `LoginRequiredMiddleware` controls access to every app route
-- Understand the public URL bypass list (`/users/login/`, `/users/microsoft/*`, etc.) before adding to it
+- Read `users/middleware.py` (active company) and `STATZWeb/middleware.py` (login gate) completely — `LoginRequiredMiddleware` controls access to every app route
+- Understand the public URL bypass list (`/users/login/`, `/users/microsoft/*`, etc.) before adding to it. The list lives in `STATZWeb/middleware.py` (`LoginRequiredMiddleware.public_urls`). Server-to-server HMAC APIs on it: `/api/supplier-portal/` and `/api/inventory/v1/` (entries ending in `/` are prefix matches; keep them that narrow).
 - `ActiveCompanyMiddleware` resolves the active company from settings → session → membership → default; understand the fallback chain before touching it
 
 ### Before changing context processors
@@ -134,7 +134,7 @@ This app is **core infrastructure**. Changes here can break authentication, acce
 
 - **Never remove `@login_required` or `LoginRequiredMixin`** from any view except the explicitly public auth endpoints (`login_view`, `register`, Microsoft auth views, password reset views).
 - **`permission_denied` view must remain accessible without login** — it is the redirect target for denied access.
-- **`LoginRequiredMiddleware` bypass list is security-critical.** Any addition to the public URL list must be intentional. Wildcard bypasses (`/users/microsoft/*`) exist for a reason — understand the scope before modifying.
+- **`LoginRequiredMiddleware` bypass list is security-critical.** Any addition to the public URL list must be intentional. Wildcard bypasses (`/users/microsoft/*`) exist for a reason — understand the scope before modifying. Current API prefixes: `/api/supplier-portal/` (supplier portal) and `/api/inventory/v1/` (public inventory API); both authenticate with their own HMAC check, so removing either entry turns API calls into login redirects.
 - **`AppPermissionAdmin.save_model()` deletes all existing permissions before recreating them.** This is intentional but dangerous if the form submission is partial. Do not change this flow without understanding the full replace semantics.
 - **`UserOAuthToken` stores access tokens.** Do not add logging, exports, or admin list views that expose `access_token` or `refresh_token` fields.
 - **`portal_events_export_csv`** outputs event data including `is_private` events. Verify the queryset filters correctly by organizer/attendee before changing the export logic.
@@ -196,7 +196,7 @@ This app is **core infrastructure**. Changes here can break authentication, acce
 
 ## 12. Testing and Verification Expectations
 
-**Current state:** `users/tests.py` is a stub with no actual tests. No meaningful automated coverage exists for this app.
+**Current state:** `users/tests.py` holds `PortalPageTests` (four page-render smoke tests). `users/test_user_access.py` holds `UserAccessTests` (22 tests over the access gate: anonymous redirect, non-superuser denial, grant and revoke, disable and reactivate, Microsoft sign-in provisioning, settings list and create, training-entry and certificate-download rights). Neither file runs app-wide coverage; there is no coverage test for the calendar sync or the portal APIs.
 
 **Practical verification after edits:**
 
@@ -253,6 +253,10 @@ This app is **core infrastructure**. Changes here can break authentication, acce
 
 20. **Do not reassign `organizer` for portal-origin events during a pull.** `sync_sharepoint_calendar()` only rewrites `organizer` / `source_identifier` when `existing.source_system == "sharepoint"`. A portal event that we pushed up is mirrored in SharePoint, not owned by it — reassigning its organizer to `SHAREPOINT_SYNC_USER_EMAIL` strips the creator's edit and delete rights, since `portal_event_update` / `portal_event_delete` both gate on `organizer_id`.
 
+21. **User Access page (`/users/access/`, `users:user_access*`).** Logic lives in `users/user_access.py` and views in `users/user_access_views.py`. The `users` namespace is exempt from the AppPermission check, so every view must keep `superuser_required`. Disable = `is_active=False` + delete `UserOAuthToken` only; never delete `AppPermission`, `UserAccount`, or `Tracker` rows on disable. Keep the self-disable and last-active-superuser guards. The page never sets `is_superuser`. Created users get an unusable password and are matched at Microsoft sign-in by email; keep email unique (case-insensitive) because `MicrosoftAuthBackend` refuses ambiguous matches.
+
+22. **Disabled users must stay out.** `MicrosoftAuthBackend.authenticate()` refuses inactive users before storing a token, and `get_user()` returns `None` for them so existing sessions end. Any new path that calls `login()` directly must check `is_active` first (`oauth_password_set_view` does).
+
 ---
 
 ## 14. Safe Change Workflow
@@ -277,7 +281,7 @@ This app is **core infrastructure**. Changes here can break authentication, acce
 
 ### Primary files to inspect first
 - `users/models.py` — all data models
-- `users/middleware.py` — `LoginRequiredMiddleware`, `ActiveCompanyMiddleware`
+- `users/middleware.py` — `ActiveCompanyMiddleware`; `STATZWeb/middleware.py` — `LoginRequiredMiddleware`
 - `users/views.py` — 40+ endpoints
 - `users/urls.py` — all URL names
 - `users/azure_auth.py` + `users/ms_views.py` — Microsoft auth

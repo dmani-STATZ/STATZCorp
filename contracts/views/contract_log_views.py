@@ -14,9 +14,51 @@ import sys
 from decimal import Decimal
 import time
 from datetime import date as _date_cls
+from urllib.parse import urlencode
 
 from STATZWeb.decorators import conditional_login_required
 from ..models import Clin, ClinAcknowledgment, ClinSplit, Supplier, ExportTiming, Buyer, ContractType, ContractLogExportJob
+
+
+# Every GET param read by _apply_log_filters (and submitted by the sidebar).
+LOG_FILTER_KEYS = (
+    'search', 'status', 'supplier', 'po', 'idiq', 'contract', 'buyer', 'ctype',
+    'clin', 'cage', 'nsn', 'desc', 'ia', 'fob',
+    'award_from', 'award_to', 'qdd_from', 'qdd_to',
+    'due_from', 'due_to', 'ship_from', 'ship_to',
+)
+
+# The Export button returns the workbook directly up to this many CLINs;
+# anything larger is queued for the process_contract_log_exports WebJob.
+INTERACTIVE_EXPORT_MAX_ROWS = 100
+
+
+def _applied_log_filters(params):
+    """Return the applied Contract Log filters as a plain dict.
+
+    Only known filter keys are kept (never ``page`` / ``per_page``), values are
+    trimmed, blanks are dropped, and duplicate keys keep Django's last value.
+    The grid, CSV/XLSX exports and queued export jobs all use this so they see
+    the same filter set.
+    """
+    applied = {}
+    for key in LOG_FILTER_KEYS:
+        value = (params.get(key) or '').strip()
+        if value:
+            applied[key] = value
+    return applied
+
+
+def _record_export_timing(row_count, start_time, filters_applied):
+    """Best-effort timing record; never blocks an export."""
+    try:
+        ExportTiming.objects.create(
+            row_count=row_count,
+            export_time=(time.time() - start_time),
+            filters_applied=filters_applied,
+        )
+    except Exception:
+        pass
 
 
 def _apply_log_filters(clins, params, active_company):
@@ -199,7 +241,7 @@ class ContractLogView(ListView):
             ),
         ).order_by('contract__award_date', 'contract__po_number', 'item_number')
 
-        return _apply_log_filters(clins, self.request.GET, self.request.active_company)
+        return _apply_log_filters(clins, _applied_log_filters(self.request.GET), self.request.active_company)
 
     def get(self, request, *args, **kwargs):
         # If no page is specified, calculate and redirect to the last page
@@ -224,6 +266,11 @@ class ContractLogView(ListView):
         params = self.request.GET.copy()
         params.pop('page', None)
         context['pagination_query_string'] = params.urlencode()
+
+        # Export uses the applied (server-side) filters and the full filtered count,
+        # not the current page.
+        context['export_query_string'] = urlencode(_applied_log_filters(self.request.GET))
+        context['export_total_count'] = paginator.count if paginator else 0
 
         # Dropdown data for filter sidebar
         context['suppliers'] = Supplier.objects.all().order_by('name')
@@ -308,8 +355,8 @@ def export_contract_log(request):
         notes_count=Count('notes', distinct=True),
     ).order_by('contract__award_date', 'contract__po_number', 'item_number')
 
-    clins = _apply_log_filters(clins, request.GET, request.active_company)
-    filters_applied = {k: v for k, v in request.GET.items() if k not in ('page', 'per_page') and v}
+    filters_applied = _applied_log_filters(request.GET)
+    clins = _apply_log_filters(clins, filters_applied, request.active_company)
 
     response = HttpResponse(content_type='text/csv')
     response['Content-Disposition'] = 'attachment; filename="contract_log.csv"'
@@ -404,12 +451,7 @@ def export_contract_log(request):
             clin.notes_count
         ])
 
-    end_time = time.time()
-    ExportTiming.objects.create(
-        row_count=total_rows,
-        export_time=(end_time - start_time),
-        filters_applied=filters_applied
-    )
+    _record_export_timing(total_rows, start_time, filters_applied)
 
     return response
 
@@ -429,30 +471,46 @@ def export_contract_log_xlsx(request):
 
     from ..services.contract_log_export import generate_contract_log_xlsx
 
-    filters_applied = {k: v for k, v in request.GET.items() if k not in ('page', 'per_page') and v}
-    file_bytes, row_count = generate_contract_log_xlsx(request.active_company, request.GET)
+    filters_applied = _applied_log_filters(request.GET)
+    file_bytes, row_count = generate_contract_log_xlsx(request.active_company, filters_applied)
 
-    response = HttpResponse(
-        file_bytes,
-        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-    )
+    _record_export_timing(row_count, start_time, filters_applied)
+    return _xlsx_attachment(file_bytes, row_count)
+
+
+def _xlsx_attachment(file_bytes, row_count):
+    from ..services.contract_log_export import XLSX_CONTENT_TYPE
+
+    response = HttpResponse(file_bytes, content_type=XLSX_CONTENT_TYPE)
     response['Content-Disposition'] = 'attachment; filename="contract_log.xlsx"'
-
-    end_time = time.time()
-    ExportTiming.objects.create(
-        row_count=row_count,
-        export_time=(end_time - start_time),
-        filters_applied=filters_applied
-    )
-
+    # Actual exported row count, so the Export button reports what's in the workbook.
+    response['X-Export-Row-Count'] = str(row_count)
     return response
 
 
 @conditional_login_required
 @require_POST
 def request_contract_log_export(request):
-    """Queue an async Contract Log export job, picked up by the process_contract_log_exports WebJob."""
-    filters_applied = {k: v for k, v in request.GET.items() if k not in ('page', 'per_page') and v}
+    """Export button endpoint.
+
+    Up to INTERACTIVE_EXPORT_MAX_ROWS matching CLINs: returns the XLSX directly.
+    Larger results: queues a ContractLogExportJob (picked up by the
+    process_contract_log_exports WebJob) and returns ``{"job_id": ...}``.
+    The decision uses the server-side query, not the browser's displayed count.
+    """
+    from ..services.contract_log_export import generate_contract_log_xlsx
+
+    start_time = time.time()
+    filters_applied = _applied_log_filters(request.GET)
+
+    result = generate_contract_log_xlsx(
+        request.active_company, filters_applied, max_rows=INTERACTIVE_EXPORT_MAX_ROWS,
+    )
+    if result is not None:
+        file_bytes, row_count = result
+        _record_export_timing(row_count, start_time, filters_applied)
+        return _xlsx_attachment(file_bytes, row_count)
+
     job = ContractLogExportJob.objects.create(
         company=request.active_company,
         requested_by=request.user,

@@ -3,6 +3,12 @@
 
 import { VW, VH, START_Y } from "./const.js";
 
+export function isTypingTarget(el) {
+    if (!el) return false;
+    const tag = el.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+}
+
 export function setupInput(view) {
     const input = {
         targetX: VW / 2,
@@ -50,8 +56,15 @@ export function setupInput(view) {
     canvas.addEventListener("touchend", () => { input.firing = false; });
 
     window.addEventListener("keydown", (e) => {
+        // Don't hijack Space while the user is typing in a page field (e.g. a
+        // search box in the base template's nav).
+        if (isTypingTarget(e.target)) return;
         if (e.code === "Space") { input.empQueued = true; e.preventDefault(); }
     });
+
+    // Losing focus mid-hold (alt-tab, clicking the address bar) means the
+    // mouseup never reaches us -- drop the trigger so fire doesn't stick on.
+    window.addEventListener("blur", () => { input.firing = false; });
 
     return input;
 }

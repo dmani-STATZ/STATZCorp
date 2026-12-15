@@ -1,0 +1,230 @@
+{% extends "quote/base.html" %}
+
+{% block content %}
+<div class="mb-3">
+  <h1 class="h4 mb-0">Settings</h1>
+  <div class="text-body-secondary small">Quotes app settings. Superusers only.</div>
+</div>
+
+<div class="card card-padded mb-3">
+  <h2 class="h6">Email scanning</h2>
+  {% if fields.email_scan_enabled.error %}
+  <div class="alert alert-danger py-2">{{ fields.email_scan_enabled.error }}</div>
+  {% endif %}
+  {% if status.typesafe_client.ok and status.typesafe_client.scan_on and not status.typesafe_client.available %}
+  <div class="alert alert-warning py-2">Scanning is on but TypeSafe is disabled; emails will wait.</div>
+  {% endif %}
+  <form method="post" action="{% url 'quote:settings_save' %}">
+    {% csrf_token %}
+    <input type="hidden" name="section" value="email_scan">
+    <div class="form-check form-switch mb-1">
+      <input class="form-check-input" type="checkbox" role="switch" id="email_scan_enabled" name="email_scan_enabled"
+             {% if fields.email_scan_enabled.value %}checked{% endif %}>
+      <label class="form-check-label" for="email_scan_enabled">{{ fields.email_scan_enabled.label }}</label>
+    </div>
+    <div class="form-text mb-2">{{ fields.email_scan_enabled.help }}</div>
+    {% if fields.email_scan_enabled_at.value %}
+    <div class="small mb-2">Scanning on since {{ fields.email_scan_enabled_at.value|date:"M j, Y g:i A" }}</div>
+    {% endif %}
+    <div class="form-check mb-3">
+      <input class="form-check-input {% if confirm_scan_error %}is-invalid{% endif %}" type="checkbox"
+             id="confirm_scan_on" name="confirm_scan_on" value="1">
+      <label class="form-check-label small" for="confirm_scan_on">
+        I understand this sends the text and attachments of incoming supplier emails to TypeSafe and Anthropic.
+      </label>
+      {% if confirm_scan_error %}<div class="invalid-feedback">{{ confirm_scan_error }}</div>{% endif %}
+    </div>
+
+    <div class="row g-3 mb-3">
+      {% for field in email_scan_numbers %}
+      <div class="col-md-4">
+        <label class="label" for="{{ field.key }}">{{ field.label }}</label>
+        <input type="text" inputmode="decimal" class="form-control {% if field.error %}is-invalid{% endif %}"
+               id="{{ field.key }}" name="{{ field.key }}" value="{{ field.value }}">
+        {% if field.error %}<div class="invalid-feedback">{{ field.error }}</div>{% endif %}
+        <div class="form-text">{{ field.help }}</div>
+      </div>
+      {% endfor %}
+    </div>
+    <button class="btn btn-primary btn-sm" type="submit">Save</button>
+  </form>
+</div>
+
+<div class="card card-padded mb-3">
+  <h2 class="h6">Blocked senders</h2>
+  <form method="post" action="{% url 'quote:settings_block_add' %}" class="mb-3">
+    {% csrf_token %}
+    <div class="row g-2">
+      <div class="col-md-2">
+        <label class="label" for="block_type">Type</label>
+        <select class="form-select form-select-sm" id="block_type" name="block_type" required>
+          <option value="cage">CAGE</option>
+          <option value="email">Email</option>
+          <option value="domain">Domain</option>
+        </select>
+      </div>
+      <div class="col-md-3">
+        <label class="label" for="block_value">Value</label>
+        <input type="text" class="form-control form-control-sm" id="block_value" name="value" maxlength="254" required>
+      </div>
+      <div class="col-md-3">
+        <label class="label" for="block_label">Label</label>
+        <input type="text" class="form-control form-control-sm" id="block_label" name="label" maxlength="200">
+      </div>
+      <div class="col-md-4">
+        <label class="label" for="block_reason">Reason</label>
+        <input type="text" class="form-control form-control-sm" id="block_reason" name="reason" maxlength="500" required>
+      </div>
+    </div>
+    <button class="btn btn-outline-danger btn-sm mt-2" type="submit">Add block</button>
+  </form>
+  <div class="table-responsive">
+    <table class="table table-sm align-middle mb-0">
+      <thead>
+        <tr>
+          <th>Type</th><th>Value</th><th>Label</th><th>Reason</th><th>Added by</th><th>Added</th><th>Status</th><th></th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for block in blocks %}
+        <tr>
+          <td>{{ block.get_block_type_display }}</td>
+          <td class="font-monospace small">{{ block.value }}</td>
+          <td>{{ block.label|default:"—" }}</td>
+          <td class="small">{{ block.reason|truncatechars:80 }}</td>
+          <td class="small">{{ block.created_by|default:"—" }}</td>
+          <td class="small">{{ block.created_at|date:"M j, Y" }}</td>
+          <td>{% if block.is_active %}Active{% else %}Inactive{% endif %}</td>
+          <td>
+            {% if block.is_active %}
+            <form method="post" action="{% url 'quote:settings_block_deactivate' block.pk %}" class="d-inline">
+              {% csrf_token %}
+              <button type="submit" class="btn btn-sm btn-outline-secondary">Unblock</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="8" class="text-body-secondary">No blocked senders yet.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card card-padded mb-3">
+  <h2 class="h6">RFQs</h2>
+  {% if form_error %}<div class="alert alert-danger py-2">{{ form_error }}</div>{% endif %}
+  <form method="post" action="{% url 'quote:settings_save' %}" class="mb-3">
+    {% csrf_token %}
+    <input type="hidden" name="section" value="rfqs">
+    <div class="form-check form-switch mb-1">
+      <input class="form-check-input" type="checkbox" role="switch" id="rfq_test_mode" name="rfq_test_mode"
+             {% if fields.rfq_test_mode.value %}checked{% endif %}>
+      <label class="form-check-label" for="rfq_test_mode">{{ fields.rfq_test_mode.label }}</label>
+    </div>
+    <div class="form-text mb-3">{{ fields.rfq_test_mode.help }}</div>
+
+    <label class="label" for="rfq_test_recipient">{{ fields.rfq_test_recipient.label }}</label>
+    <input type="email" class="form-control {% if fields.rfq_test_recipient.error %}is-invalid{% endif %}"
+           id="rfq_test_recipient" name="rfq_test_recipient" maxlength="254"
+           value="{{ fields.rfq_test_recipient.value }}">
+    {% if fields.rfq_test_recipient.error %}
+      <div class="invalid-feedback">{{ fields.rfq_test_recipient.error }}</div>
+    {% endif %}
+    <div class="form-text mb-3">
+      Exactly one address. No commas, semicolons or spaces, and it cannot match any supplier or
+      contact email. Test Mode cannot be saved on unless this passes.
+    </div>
+    <button class="btn btn-primary btn-sm" type="submit">Save</button>
+  </form>
+
+  <h3 class="h6 mb-2">Recent test sends</h3>
+  <div class="table-responsive">
+    <table class="table table-sm align-middle mb-0">
+      <thead>
+        <tr><th>When</th><th>Kind</th><th>SOLs</th><th>Test address</th><th>Result</th><th>Would have gone to</th></tr>
+      </thead>
+      <tbody>
+      {% for row in test_sends %}
+        <tr>
+          <td class="small">{{ row.created_at|date:"M j, g:i A" }}</td>
+          <td>{{ row.get_kind_display }}</td>
+          <td class="font-monospace small">{{ row.sol_numbers|default:"—" }}</td>
+          <td class="small">{{ row.test_recipient|default:"—" }}</td>
+          <td>
+            {% if row.ok %}OK{% else %}<span class="text-danger">Failed</span>{% endif %}
+            {% if row.error_text %}<div class="small text-body-secondary">{{ row.error_text }}</div>{% endif %}
+          </td>
+          <td class="small text-body-secondary">
+            To: {{ row.intended_to|default:"—" }}{% if row.intended_cc %} · Cc: {{ row.intended_cc }}{% endif %}
+          </td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="6" class="text-body-secondary">No test sends yet.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card card-padded quote-status-card">
+  <h2 class="h6">System status</h2>
+  <dl class="mb-0">
+    <dt>TypeSafe</dt>
+    <dd>
+      {% if status.typesafe.ok %}
+        TypeSafe is {{ status.typesafe.enabled|yesno:"on,off" }}.
+        API key present: {{ status.typesafe.key_present|yesno:"yes,no" }}.
+      {% else %}unavailable{% endif %}
+    </dd>
+    <dt>TypeSafe client</dt>
+    <dd>
+      {% if status.typesafe_client.ok %}
+        TypeSafe client available: {{ status.typesafe_client.available|yesno:"yes,no" }}.
+      {% else %}unavailable{% endif %}
+    </dd>
+    <dt>Anthropic budget</dt>
+    <dd>
+      {% if status.budget.ok %}
+        {% if status.budget.balance is not None %}${{ status.budget.balance }}{% else %}no budget on file{% endif %}
+      {% else %}unavailable{% endif %}
+    </dd>
+    <dt>Background worker</dt>
+    <dd>
+      {% if status.worker.ok %}
+        {% if status.worker.last_run_at %}last ran {{ status.worker.last_run_at|timesince }} ago{% else %}has not run{% endif %}
+      {% else %}unavailable{% endif %}
+    </dd>
+    <dt>Quote tasks</dt>
+    <dd>
+      {% if status.quote_tasks.ok %}
+        {% for task in status.quote_tasks.tasks %}
+          <div>
+            <span class="font-monospace">{{ task.name }}</span>:
+            {% if task.missing %}not registered
+            {% else %}
+              enabled {{ task.is_enabled|yesno:"yes,no" }},
+              running {{ task.is_running|yesno:"yes,no" }},
+              freezes {{ task.freeze_count }},
+              last run {% if task.last_run_at %}{{ task.last_run_at|timesince }} ago{% else %}never{% endif %}
+            {% endif %}
+          </div>
+        {% endfor %}
+      {% else %}unavailable{% endif %}
+    </dd>
+    <dt>Email pipeline</dt>
+    <dd>
+      {% if status.triage.ok %}
+        {% if status.triage.since %}
+          {% for row in status.triage.counts %}<div>{{ row.state }}: {{ row.n }}</div>{% empty %}No emails triaged yet.{% endfor %}
+        {% else %}Scanning has never been turned on.{% endif %}
+      {% else %}unavailable{% endif %}
+    </dd>
+    <dt>Automatic Claude extractions today</dt>
+    <dd>
+      {% if status.sonnet.ok %}{{ status.sonnet.today }} of {{ status.sonnet.cap }}{% else %}unavailable{% endif %}
+    </dd>
+  </dl>
+</div>
+{% endblock content %}

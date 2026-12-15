@@ -266,7 +266,6 @@
             <div class="sidebar-section-label">Tools</div>
             <a href="{% url 'tools:index' %}" class="sidebar-link {% if vn == 'tools:index' %}is-active{% endif %}"><i class="bi bi-file-earmark-pdf" aria-hidden="true"></i><span>PDF Merger</span></a>
             <a href="{% url 'tools:scan_inbox' %}" class="sidebar-link {% if vn == 'tools:scan_inbox' %}is-active{% endif %}"><i class="bi bi-inbox" aria-hidden="true"></i><span>Scan Inbox</span></a>
-            <a href="{% url 'contracts:folder_tracking' %}" class="sidebar-link {% if vn == 'contracts:folder_tracking' %}is-active{% endif %}"><i class="bi bi-folder-check" aria-hidden="true"></i><span>Folder Tracking</span></a>
             {% if user.is_authenticated and user.is_superuser %}
             <a href="{% url 'contracts:company_list' %}" class="sidebar-link {% if vn == 'contracts:company_list' %}is-active{% endif %}"><i class="bi bi-buildings" aria-hidden="true"></i><span>Companies</span></a>
             {% endif %}
@@ -388,7 +387,10 @@
                         <p class="settings-label">Admin</p>
                         <p class="settings-help">Launch the console in a new view.</p>
                     </div>
-                    <a href="{% url 'admin:index' %}" class="settings-chip settings-chip-outline">Admin Console</a>
+                    <div class="settings-toggle">
+                        <a href="{% url 'users:user_access' %}" class="settings-chip settings-chip-outline">User Access</a>
+                        <a href="{% url 'admin:index' %}" class="settings-chip settings-chip-outline">Admin Console</a>
+                    </div>
                 </div>
                 {% endif %}
             </div>

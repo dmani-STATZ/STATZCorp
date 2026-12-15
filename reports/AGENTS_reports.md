@@ -42,6 +42,7 @@ All seven templates are production-built Bootstrap 5 UIs. Current template files
 - `reports/templates/reports/draft_builder.html`
 - `reports/templates/reports/draft_iterate.html`
 - `reports/templates/reports/share_report.html`
+- `reports/templates/reports/admin_report_editor.html`
 
 ## 4. Local Architecture / Change Patterns
 - `Report` is the library item.

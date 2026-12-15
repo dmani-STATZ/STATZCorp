@@ -3,14 +3,67 @@ SAM.gov entity lookup view — uses SAMEntityCache (30-day TTL) with optional fo
 """
 import json
 import logging
+import re
+from urllib.parse import urlsplit
 
 from django.contrib.auth.decorators import login_required
+from django.core.exceptions import ValidationError
+from django.core.validators import URLValidator
 from django.http import JsonResponse
 from django.shortcuts import render
 
 from dibbs.services.sam_entity import get_or_fetch_cage
 
 logger = logging.getLogger(__name__)
+
+_website_validator = URLValidator(schemes=["http", "https"])
+# "javascript:", "mailto:", "ftp:" ... — any explicit scheme that isn't http(s).
+# A digit after the colon is a port on a bare host ("supplier.example:8080").
+_OTHER_SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.\-]*:(?!\d)")
+# Malformed http(s) prefixes such as "https//host", "https:/host", "http:host".
+_MALFORMED_HTTP_RE = re.compile(r"^https?(?://|:/?[^/])")
+
+
+def _website_text(value):
+    """SAM website as display text: trimmed string, or '' for blank / non-string."""
+    if not isinstance(value, str):
+        return ""
+    return value.strip()
+
+
+def _website_href(value):
+    """
+    Safe absolute href for the SAM entityURL, or '' when it can't be linked.
+
+    SAM returns this field both with and without a scheme ("https://x.com",
+    "www.x.com"), so blindly prefixing "http://" produced "http://https://x.com".
+    """
+    url = _website_text(value)
+    if not url:
+        return ""
+    if "\\" in url or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url):
+        return ""
+
+    lower = url.lower()
+    if lower.startswith("https://"):
+        candidate = "https://" + url[len("https://"):]
+    elif lower.startswith("http://"):
+        candidate = "http://" + url[len("http://"):]
+    elif url.startswith("//"):
+        candidate = "https:" + url
+    elif _MALFORMED_HTTP_RE.match(lower) or _OTHER_SCHEME_RE.match(lower):
+        return ""
+    else:
+        candidate = "https://" + url
+
+    try:
+        _website_validator(candidate)
+    except ValidationError:
+        return ""
+    parts = urlsplit(candidate)
+    if not parts.hostname or "@" in parts.netloc:
+        return ""
+    return candidate
 
 
 def _address_to_modal_shape(addr):
@@ -102,6 +155,9 @@ def entity_lookup(request, cage_code):
         )
     else:
         context["entity"] = cache_record.raw_json or {}
+        raw_website = context["entity"].get("entity_url")
+        context["website_text"] = _website_text(raw_website)
+        context["website_href"] = _website_href(raw_website)
         if request.user.is_staff and context["entity"].get("debug_raw_json") is not None:
             context["debug_raw"] = json.dumps(
                 context["entity"].get("debug_raw_json", {}),

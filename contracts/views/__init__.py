@@ -171,7 +171,9 @@ from .shipment_views import (
     delete_shipment,
     get_clin_shipments,
     complete_clin_shipping,
+    clin_pod_complete_api,
 )
+from .clin_shipments_popup_views import clin_shipments_popup
 
 from .code_table_views import (
     code_table_admin,

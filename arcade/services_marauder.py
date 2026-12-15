@@ -44,14 +44,16 @@ headless re-simulation remains possible.
 
 import hashlib
 import hmac
+import json
 import secrets
 from datetime import datetime
 
 from django.conf import settings
 from django.core.signing import BadSignature, SignatureExpired, TimestampSigner
+from django.db import transaction
 from django.utils import timezone
 
-from .models import MarauderRun
+from .models import MarauderRun, PilotProfile
 
 # A signing salt is a NAMESPACE, not a secret — SECRET_KEY supplies the secrecy.
 # The default means this module needs no settings change to work, while still
@@ -74,8 +76,10 @@ RUN_TOKEN_MAX_AGE = 3600
 #
 #   SCROLL_MAX 150 px/s / PX_PER_METER 4        -> 37.5 m/s absolute top speed
 #   SCORE_PER_METER 5 x BOUNTY_SCORE_MULT 2     -> 10 points/meter maximum
-#   Enforcer 1500 pts x BOUNTY_SCORE_MULT 2     -> 3000, the best possible kill
-#   Enforcer 220 cr x 2, plus a 250x2 overclock -> ~940 credits/kill worst case
+#   Non-boss kill: Hauler 150 x BOUNTY 2 x COMBO_MAX_MULT 3 -> 900 per kill
+#   Boss kill (no combo): Hostile Takeover 2500 x BOUNTY 2  -> 5000 per boss
+#   Bosses killed <= distance_m // BOSS_EVERY_M (k-th boss spawns at >= k*1500m)
+#   Boss 250 cr x 2, plus a 250x2 overclock     -> 1000 credits/kill worst case
 #
 # The original worktree version used MAX_METERS_PER_SEC = 600 (16x too loose)
 # and a score ceiling of distance*20 + kills*4000 + 100000 — the flat 100k term
@@ -88,7 +92,11 @@ DISTANCE_FLOOR = 25             # absorb rounding on very short runs
 
 SCORE_PER_METER = 5             # const.js SCORE_PER_METER
 MAX_SCORE_MULT = 2              # const.js BOUNTY_SCORE_MULT
-MAX_POINTS_PER_KILL = 3000      # Enforcer 1500 x MAX_SCORE_MULT
+COMBO_MAX_MULT = 3              # const.js COMBO_MAX_MULT (non-boss kills only)
+MAX_NONBOSS_POINTS = 150        # const.js / enemies.js: Guild Hauler, the richest non-boss
+MAX_BOSS_POINTS = 2500          # enemies.js: Hostile Takeover, the richest boss
+MAX_POINTS_PER_KILL = MAX_NONBOSS_POINTS * MAX_SCORE_MULT * COMBO_MAX_MULT   # 900
+MAX_POINTS_PER_BOSS = MAX_BOSS_POINTS * MAX_SCORE_MULT                       # 5000
 SCORE_FLOOR = 1000
 
 MAX_KILLS_PER_SEC = 14.0        # the director tops out well under this
@@ -183,14 +191,18 @@ def _score_ceiling(distance_m: int, enemies_killed: int) -> int:
     """
     Analytic upper bound on an honest score.
 
-    main.js:232 awards SCORE_PER_METER per meter, doubled under bounty, and
-    e.points per kill, also doubled. Nothing else adds score, so this is tight
-    rather than generous — deliberately. A flat fudge term is exactly the hole
-    the previous version left open.
+    sim.js awards SCORE_PER_METER per meter (x bounty), e.points per non-boss
+    kill (x bounty x combo), and boss points (x bounty, never combo). Bosses
+    only spawn at distance milestones, so the boss term is bounded by distance,
+    not by the kill count. Nothing else adds score, so this is tight rather
+    than generous — deliberately. A flat fudge term is exactly the hole an
+    earlier version left open.
     """
+    max_bosses = distance_m // BOSS_EVERY_M
     return (
         SCORE_PER_METER * MAX_SCORE_MULT * distance_m
         + MAX_POINTS_PER_KILL * enemies_killed
+        + MAX_POINTS_PER_BOSS * max_bosses
         + SCORE_FLOOR
     )
 
@@ -365,3 +377,161 @@ def get_user_rank(user, score: int) -> int:
         status=MarauderRun.STATUS_VALID, score__gt=score
     ).count()
     return better + 1
+
+
+# ---------------------------------------------------------------------------
+# Hangar — permanent upgrades bought with banked credits
+#
+# The server owns the catalog (names, costs, max levels, per-level effect) and
+# the client reads it from the page / run_start payload; const.js holds no
+# copy. ``per_level`` is the effect unit sim.js multiplies by the level.
+#
+# Upgrades cannot raise any plausibility ceiling above: starting weapon tier
+# tops out at 1 + 2 = 3 (<= MAX_WEAPON_TIER), and hull / EMP / fire rate /
+# magnet / shield change survivability and kill speed, not points or credits
+# per kill. If you add an upgrade that multiplies score or credits, retune the
+# ceilings in the same commit.
+#
+# Order of this dict is the display order in the hangar.
+# ---------------------------------------------------------------------------
+HANGAR_CATALOG = {
+    "hull": {
+        "name": "Reinforced Plating", "desc": "+1 max hull per level.",
+        "costs": [400, 1200, 3000], "per_level": 1,
+    },
+    "emp": {
+        "name": "EMP Capacitor", "desc": "+1 starting EMP charge per level.",
+        "costs": [300, 900], "per_level": 1,
+    },
+    "firepower": {
+        "name": "Pre-Overclocked Guns", "desc": "Start each run +1 weapon tier per level.",
+        "costs": [500, 1500], "per_level": 1,
+    },
+    "cadence": {
+        "name": "Ammo Feed Lube", "desc": "8% faster fire rate per level.",
+        "costs": [350, 1000, 2500], "per_level": 0.08,
+    },
+    "magnet": {
+        "name": "Salvage Magnet", "desc": "Pulls crates toward you. Range grows per level.",
+        "costs": [250, 750, 1800], "per_level": 30,
+    },
+    "shield": {
+        "name": "Launch Shield", "desc": "Start every run with a 1-hit energy shield.",
+        "costs": [800], "per_level": 1,
+    },
+    "unlock_scatter": {"name": "Bounty Scatter", "desc": "Unlock as a starting weapon.", "costs": [500], "weapon": "scatter"},
+    "unlock_laser":   {"name": "Corporate Laser", "desc": "Unlock as a starting weapon.", "costs": [700], "weapon": "laser"},
+    "unlock_seeker":  {"name": "Seeker Micro-Missiles", "desc": "Unlock as a starting weapon.", "costs": [700], "weapon": "seeker"},
+    "unlock_flak":    {"name": "Flak Repossessor", "desc": "Unlock as a starting weapon.", "costs": [900], "weapon": "flak"},
+    "unlock_arc":     {"name": "Arc Lender", "desc": "Unlock as a starting weapon.", "costs": [1100], "weapon": "arc"},
+}
+
+# Every weapon key sim.js knows. vulcan is always unlocked.
+HANGAR_WEAPONS = ("vulcan", "scatter", "laser", "seeker", "flak", "arc")
+DEFAULT_WEAPON = "vulcan"
+
+
+class HangarError(Exception):
+    """A purchase / loadout request that can't be honored. ``reason`` is a stable code."""
+
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+        self.message = message
+
+
+def get_upgrades(profile: PilotProfile) -> dict:
+    """Sanitized ``{key: level}`` — unknown keys dropped, levels clamped to the catalog."""
+    try:
+        raw = json.loads(profile.upgrades or "{}")
+    except (TypeError, ValueError):
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    out = {}
+    for key, item in HANGAR_CATALOG.items():
+        try:
+            level = int(raw.get(key, 0))
+        except (TypeError, ValueError):
+            level = 0
+        level = max(0, min(level, len(item["costs"])))
+        if level:
+            out[key] = level
+    return out
+
+
+def unlocked_weapons(upgrades: dict) -> list[str]:
+    unlocked = {DEFAULT_WEAPON}
+    for key, item in HANGAR_CATALOG.items():
+        if item.get("weapon") and upgrades.get(key):
+            unlocked.add(item["weapon"])
+    return [w for w in HANGAR_WEAPONS if w in unlocked]
+
+
+def get_loadout(profile: PilotProfile) -> dict:
+    """What a run starts with: upgrade levels + a weapon the pilot actually owns."""
+    upgrades = get_upgrades(profile)
+    weapon = profile.loadout_weapon
+    if weapon not in unlocked_weapons(upgrades):
+        weapon = DEFAULT_WEAPON
+    return {"upgrades": upgrades, "weapon": weapon}
+
+
+def hangar_state(profile: PilotProfile) -> dict:
+    """Everything the hangar screen needs, JSON-ready."""
+    loadout = get_loadout(profile)
+    return {
+        "credits": profile.credits,
+        "upgrades": loadout["upgrades"],
+        "weapon": loadout["weapon"],
+        "unlocked": unlocked_weapons(loadout["upgrades"]),
+        "catalog": [
+            {
+                "key": key,
+                "name": item["name"],
+                "desc": item["desc"],
+                "costs": list(item["costs"]),
+                "max_level": len(item["costs"]),
+                "per_level": item.get("per_level", 0),
+                "weapon": item.get("weapon", ""),
+            }
+            for key, item in HANGAR_CATALOG.items()
+        ],
+    }
+
+
+def buy_upgrade(user, key: str) -> PilotProfile:
+    """
+    Spend credits on the next level of ``key``. Row-locked so a concurrent
+    run_submit (which also locks the profile) can't lose either write.
+    """
+    item = HANGAR_CATALOG.get(key)
+    if item is None:
+        raise HangarError("unknown_upgrade", "Unknown upgrade.")
+    with transaction.atomic():
+        profile = PilotProfile.objects.select_for_update().get(user=user)
+        upgrades = get_upgrades(profile)
+        level = upgrades.get(key, 0)
+        if level >= len(item["costs"]):
+            raise HangarError("maxed", "Already at max level.")
+        cost = item["costs"][level]
+        if profile.credits < cost:
+            raise HangarError("insufficient_credits", f"Need {cost} cr.")
+        upgrades[key] = level + 1
+        profile.credits -= cost
+        profile.upgrades = json.dumps(upgrades, sort_keys=True)
+        # Buying a weapon unlock equips it -- that's why you bought it.
+        if item.get("weapon"):
+            profile.loadout_weapon = item["weapon"]
+        profile.save(update_fields=["credits", "upgrades", "loadout_weapon", "updated_at"])
+    return profile
+
+
+def set_loadout_weapon(user, weapon: str) -> PilotProfile:
+    with transaction.atomic():
+        profile = PilotProfile.objects.select_for_update().get(user=user)
+        if weapon not in unlocked_weapons(get_upgrades(profile)):
+            raise HangarError("locked", "That weapon isn't unlocked yet.")
+        profile.loadout_weapon = weapon
+        profile.save(update_fields=["loadout_weapon", "updated_at"])
+    return profile

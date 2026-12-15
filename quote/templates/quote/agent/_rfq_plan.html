@@ -1,0 +1,88 @@
+{% comment %}
+  Drawer fragment for one RFQ plan (inserted with innerHTML: no inline script here).
+  The draft emails are built by rfq.compose_message from unsaved objects: nothing was sent or queued.
+{% endcomment %}
+<div class="mb-3">
+  <div class="d-flex flex-wrap gap-2 align-items-center mb-1">
+    <span class="font-monospace fw-semibold">{{ plan.solicitation_number }}</span>
+    {% if plan.status == 'would_rfq' %}<span class="badge text-bg-success">Would RFQ {{ plan.supplier_count }} supplier{{ plan.supplier_count|pluralize }}</span>
+    {% else %}<span class="badge bg-body-secondary text-body border">Skipped: {{ plan.get_skip_reason_display }}</span>{% endif %}
+  </div>
+  <div class="small text-body-secondary">
+    Came in {{ plan.import_date|date:"M j" }} &middot; due {{ plan.return_by_date|date:"M j, Y"|default:"—" }}
+    {% if plan.est_value %}&middot; est. value ${{ plan.est_value|floatformat:"0g" }}{% endif %}
+    {% if payload.set_aside %}&middot; set-aside {{ payload.set_aside }}{% endif %}
+    &middot; <a href="{% url 'quote:solicitation_workspace' plan.solicitation_number %}" target="_blank" rel="noopener">Open the solicitation</a>
+  </div>
+</div>
+
+<table class="table table-sm small mb-3">
+  <thead><tr><th>Line</th><th>NSN</th><th>Item</th><th class="text-end">Qty</th><th class="text-end">Days</th></tr></thead>
+  <tbody>
+  {% for ln in payload.lines %}
+    <tr><td>{{ ln.line_number|default:"—" }}</td><td class="font-monospace">{{ ln.nsn }}</td><td>{{ ln.nomenclature }}</td>
+        <td class="text-end">{{ ln.quantity|default:"—" }} {{ ln.uoi }}</td><td class="text-end">{{ ln.required_days|default:"—" }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+{% if payload.suppliers %}
+<div class="fw-semibold small mb-1">Who it would RFQ, and why</div>
+<ol class="small ps-3 mb-3">
+  {% for s in payload.suppliers %}
+  <li class="mb-1">
+    <strong>{{ s.name }}</strong> {% if s.cage %}<span class="font-monospace">{{ s.cage }}</span>{% endif %}
+    <span class="text-body-secondary">&rarr; {{ s.recipients|join:", " }}</span>
+    <div class="text-body-secondary">{{ s.reasons|join:" · " }}{% if s.parts %} (part {{ s.parts|join:", " }}){% endif %}</div>
+  </li>
+  {% endfor %}
+</ol>
+{% endif %}
+
+{% if payload.unreachable %}
+<div class="small mb-2">
+  <div class="fw-semibold">Would also fit, but there's no email on file</div>
+  <ul class="ps-3 mb-0">{% for s in payload.unreachable %}<li>{{ s.name }} {% if s.cage %}<span class="font-monospace">{{ s.cage }}</span>{% endif %} &middot; {{ s.reasons|join:" · " }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+{% if payload.probation %}
+<div class="small mb-2 text-body-secondary">Left out (on probation): {% for s in payload.probation %}{{ s.name }}{% if not forloop.last %}, {% endif %}{% endfor %}</div>
+{% endif %}
+{% if payload.more %}
+<div class="small mb-2 text-body-secondary">{{ payload.more }} more lower-ranked supplier{{ payload.more|pluralize }} not included (it RFQs at most 5).</div>
+{% endif %}
+{% if plan.status == 'skip' and plan.skip_reason == 'no_supplier' %}
+<div class="alert alert-secondary py-2 small">
+  No capability match, no approved source in the supplier directory, and no recent DLA winner in the directory.
+  This is one for NSN Sources / Leads.
+</div>
+{% endif %}
+
+{% if drafts %}
+<div class="fw-semibold small mb-1">The emails it would send (not sent)</div>
+<div class="small text-body-secondary mb-2">
+  Shown one per supplier for this solicitation. Like the RFQ Queue, the real thing would combine all of a
+  supplier's solicitations for the day into one email, with the solicitation PDF attached.
+</div>
+{% for d in drafts %}
+<details class="mb-2" {% if forloop.first %}open{% endif %}>
+  <summary class="small"><strong>{{ d.supplier.name }}</strong> &mdash; {{ d.subject }}</summary>
+  <div class="small text-body-secondary mt-1">To: {{ d.supplier.recipients|join:", " }}</div>
+  <pre class="small border rounded p-2 mt-1 mb-0 bg-body-tertiary quote-agent-draft">{{ d.body }}</pre>
+</details>
+{% endfor %}
+{% endif %}
+
+<div class="card card-padded mt-3" data-rate-form="{{ plan.id }}">
+  <div class="fw-semibold small mb-1">Spot-check: are these the suppliers you'd have sent this to (or skipped it)?</div>
+  <div class="btn-group btn-group-sm mb-2" role="group">
+    {% for value, label in rating_choices %}
+    <button type="button" class="btn btn-outline-secondary {% if plan.rating == value %}active{% endif %}" data-rate="{{ value }}">{{ label }}</button>
+    {% endfor %}
+    <button type="button" class="btn btn-outline-secondary" data-rate="">Clear</button>
+  </div>
+  <textarea class="form-control form-control-sm mb-1" rows="2" maxlength="2000" placeholder="Who should it have picked? (optional)">{{ plan.rating_note }}</textarea>
+  <div class="small text-body-secondary" data-rate-msg>
+    {% if plan.rating %}Checked by {{ plan.rated_by|default:"someone" }} {{ plan.rated_at|date:"M j, g:i A" }}.{% endif %}
+  </div>
+</div>

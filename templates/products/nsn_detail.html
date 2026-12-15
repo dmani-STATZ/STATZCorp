@@ -98,6 +98,7 @@
                         No logistics data. Use <strong>Edit logistics</strong> to add weight, dimensions, and packaging notes.
                     </div>
                     {% endif %}
+                    {% include "products/includes/flis_catalog.html" %}
                 </div>
             </section>
 
@@ -435,6 +436,18 @@
 
 {% block extra_scripts %}
 {{ block.super }}
+<script>
+document.getElementById('logisticsModal').addEventListener('show.bs.modal', function (event) {
+    const trigger = event.relatedTarget;
+    if (!trigger || !trigger.hasAttribute('data-flis-copy')) return;
+
+    const fields = this.querySelector('form').elements;
+    for (const measure of ['weight', 'length', 'width', 'height']) {
+        const value = trigger.dataset[measure];
+        if (value) fields.namedItem('unit_' + measure).value = value;
+    }
+});
+</script>
 {% if price_series %}
 <script src="{% static 'js/vendor/chart.umd.min.js' %}?v={{ cache_version }}"></script>
 <script src="{% static 'js/vendor/chartjs-adapter-date-fns.bundle.min.js' %}?v={{ cache_version }}"></script>

@@ -6,6 +6,7 @@ The `mailer` app is responsible for orchestrating highly personalized, large-sca
 ## 2. Core Entities
 - **Campaign**: The top-level container for a mailer effort. Holds the subject/body templates, the sender email address, the status of the campaign (`DRAFT`, `SCHEDULED`, `SENDING`, `COMPLETED`, `FAILED`), and AI generation instructions/status.
 - **CampaignRecipient**: An individual target within a campaign. Stores their email, name, company, and a `custom_data` JSON field holding any extra dynamic variables (e.g., historical win metrics) parsed from the audience builder or CSV. Also tracks the recipient's current progress in the follow-up sequence.
+- **CampaignAttachment**: A file attached to a Campaign, reached through `campaign.attachments`. Stores the uploaded file under `campaign_attachments/`, the original file name, content type, byte size, and upload time.
 - **CampaignFollowUp**: Defines a scheduled follow-up step for a campaign. Specifies a `delay_days` (how long to wait after the previous email), and optional custom `subject_template` and `body_template`.
 
 ## 3. Key Workflows

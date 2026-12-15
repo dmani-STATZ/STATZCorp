@@ -1,10 +1,11 @@
-from django.shortcuts import render, redirect, get_object_or_404
+from django.shortcuts import render, redirect
 from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse, HttpResponse
 from django.core.paginator import Paginator
 from django.db.models import Q
 from django.template.loader import render_to_string
 from ..models import FolderTracking, Contract, FolderStack
+from ..services.company_scope import get_scoped_or_404, scoped
 from users.models import UserSetting, UserSettingState
 from ..forms import ContractSearchForm
 import json
@@ -70,7 +71,10 @@ def get_contrast_color(hex_color):
 @login_required
 def folder_tracking(request):
     # Get all non-closed records and sort by stack order
-    folders = FolderTracking.objects.filter(closed=False).select_related(
+    folders = scoped(
+        FolderTracking.objects.filter(closed=False),
+        getattr(request, 'active_company', None),
+    ).select_related(
         'contract', 'stack_id'
     ).order_by('stack_id__order', 'contract__contract_number')
     
@@ -189,7 +193,11 @@ def search_contracts(request):
 def add_folder_tracking(request):
     if request.method == 'POST':
         contract_id = request.POST.get('contract')
-        contract = get_object_or_404(Contract.objects.select_related('idiq_contract', 'status'), id=contract_id)
+        contract = get_scoped_or_404(
+            request,
+            Contract.objects.select_related('idiq_contract', 'status'),
+            id=contract_id,
+        )
         
         # Check if a folder already exists for this contract
         if FolderTracking.objects.filter(contract=contract, closed=False).exists():
@@ -212,13 +220,13 @@ def add_folder_tracking(request):
 
 @login_required
 def close_folder_tracking(request, pk):
-    folder = get_object_or_404(FolderTracking, pk=pk)
+    folder = get_scoped_or_404(request, FolderTracking, pk=pk)
     folder.close_record(request.user)
     return JsonResponse({'status': 'success'})
 
 @login_required
 def toggle_highlight(request, pk):
-    folder = get_object_or_404(FolderTracking, pk=pk)
+    folder = get_scoped_or_404(request, FolderTracking, pk=pk)
     folder.toggle_highlight(request.user)
     return JsonResponse({'status': 'success', 'highlighted': folder.highlight})
 
@@ -255,7 +263,10 @@ def export_folder_tracking(request):
         cell.alignment = header_alignment
 
     # Get folders and sort them
-    folders = FolderTracking.objects.filter(closed=False).extra(
+    folders = scoped(
+        FolderTracking.objects.filter(closed=False),
+        getattr(request, 'active_company', None),
+    ).extra(
         select={'stack_num': "CAST(SUBSTRING(stack, 1, CHARINDEX(' -', stack) - 1) AS INTEGER)"}
     ).order_by('stack_num', 'contract__contract_number')
 
@@ -343,7 +354,7 @@ def update_folder_field(request, pk):
     if request.method != 'POST':
         return JsonResponse({'status': 'error', 'message': 'Invalid request method'})
     
-    folder = get_object_or_404(FolderTracking, pk=pk)
+    folder = get_scoped_or_404(request, FolderTracking, pk=pk)
     field = request.POST.get('field')
     value = request.POST.get('value')
     

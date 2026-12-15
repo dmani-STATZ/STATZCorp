@@ -20,6 +20,9 @@
 //  3. SKIPPED BOSSES. `nextBossM` advanced even when spawnEnemy returned null
 //     (enemy pool full), silently costing you a boss and pushing the next one
 //     1500m out. The milestone now only advances on a successful spawn.
+//
+// Bosses rotate through BOSS_ORDER (Enforcer -> Liquidator -> Hostile
+// Takeover) and gain BOSS_HP_GROWTH HP per completed cycle.
 
 import {
     VW,
@@ -29,12 +32,18 @@ import {
     MAX_HAULERS_PER_WAVE, MAX_LIVE_ENEMIES, SPAWN_SOFT_CAP_FRAC,
     GROUP_MIN_BASE, GROUP_MAX_BASE, GROUP_MIN_FINAL, GROUP_MAX_FINAL, GROUP_RAMP_SECONDS,
     SKIFF_UNLOCK_S, HAULER_UNLOCK_S, SKIFF_CHANCE, HAULER_CHANCE,
-    PINCER_UNLOCK_S, BOSS_EVERY_M, BOSS_CLEAR_WAIT_S, BOSS_CLEAR_THRESHOLD,
+    PINCER_UNLOCK_S, BOSS_EVERY_M, BOSS_CLEAR_WAIT_S, BOSS_CLEAR_THRESHOLD, BOSS_DUEL_MAX_S,
+    KAMIKAZE_UNLOCK_S, KAMIKAZE_CHANCE, TURRET_UNLOCK_S, TURRET_CHANCE, MAX_TURRETS_PER_WAVE,
+    SPLITTER_UNLOCK_S, SPLITTER_CHANCE, BOSS_ORDER, BOSS_HP_GROWTH,
 } from "./const.js";
 import { FORMATIONS, EARLY_FORMATIONS } from "./formations.js";
-import { spawnEnemy } from "./enemies.js";
+import { spawnEnemy, ENEMY_DEFS } from "./enemies.js";
 
-const COST = { scout: 1, skiff: 3, hauler: 8 };
+const COST = { scout: 1, skiff: 3, hauler: 8, kamikaze: 2, splitter: 4, turret: 6 };
+
+function nextBossType(d) {
+    return BOSS_ORDER[d.bossCount % BOSS_ORDER.length];
+}
 
 // Soft cap: stop buying new formations once live count exceeds this.
 // Allows enemies to thin out naturally instead of packing to a wall.
@@ -47,6 +56,8 @@ export function createDirector() {
         wave: 0,
         nextBossM: BOSS_EVERY_M,
         bossActive: false,
+        bossCount: 0,         // bosses spawned so far (drives rotation + HP growth)
+        bossTimer: 0,         // seconds the current boss has been alive
         // Pre-boss quiet period: when the milestone is hit we pause normal waves
         // and give the player BOSS_CLEAR_WAIT_S seconds to thin the field.
         preBoss: false,       // true while we're in the quiet window
@@ -84,6 +95,7 @@ export function updateDirector(game, dt) {
     const d = game.director;
 
     d.bossActive = !!game.boss;
+    d.bossTimer = d.bossActive ? d.bossTimer + dt : 0;
 
     // ---- Pre-boss quiet period ------------------------------------------------
     // When distanceM crosses the boss milestone we stop spawning regular waves
@@ -94,8 +106,11 @@ export function updateDirector(game, dt) {
         d.preBossTimer -= dt;
         const fieldClear = game.pools.enemies.count <= BOSS_CLEAR_THRESHOLD;
         if (d.preBossTimer <= 0 || fieldClear) {
-            const boss = spawnEnemy(game, "enforcer", VW / 2, -30);
+            const boss = spawnEnemy(game, nextBossType(d), VW / 2, -30);
             if (boss) {
+                const cycle = Math.floor(d.bossCount / BOSS_ORDER.length);
+                boss.hp = boss.maxHp = Math.round(boss.maxHp * (1 + BOSS_HP_GROWTH * cycle));
+                d.bossCount++;
                 d.preBoss = false;
                 d.preBossTimer = 0;
                 d.nextBossM += BOSS_EVERY_M;
@@ -113,13 +128,14 @@ export function updateDirector(game, dt) {
     if (!d.bossActive && !d.preBoss && game.distanceM >= d.nextBossM) {
         d.preBoss = true;
         d.preBossTimer = BOSS_CLEAR_WAIT_S;
-        game.banner = "ENFORCER INBOUND";
+        game.banner = `${ENEMY_DEFS[nextBossType(d)].title} INBOUND`;
         game.bannerMs = BOSS_CLEAR_WAIT_S;
         return;
     }
 
-    // Hold off new waves while a boss is alive — the Enforcer is a duel.
-    if (d.bossActive) return;
+    // Hold off new waves while a boss is alive — a boss fight is a duel. Past
+    // BOSS_DUEL_MAX_S the duel is over and waves resume (stall failsafe).
+    if (d.bossActive && d.bossTimer < BOSS_DUEL_MAX_S) return;
 
     // ---- Wave timer ----------------------------------------------------------
     d.timer -= dt;
@@ -135,6 +151,9 @@ export function updateDirector(game, dt) {
     // Unlock tougher enemies as the run deepens.
     const canSkiff = game.elapsed > SKIFF_UNLOCK_S;
     const canHauler = game.elapsed > HAULER_UNLOCK_S;
+    const canKamikaze = game.elapsed > KAMIKAZE_UNLOCK_S;
+    const canTurret = game.elapsed > TURRET_UNLOCK_S;
+    const canSplitter = game.elapsed > SPLITTER_UNLOCK_S;
     const [groupMin, groupMax] = groupRange(game.elapsed);
     // pincer spawns at both screen edges at once -- excluded until
     // PINCER_UNLOCK_S so the opening never hands the player an unreachable,
@@ -143,6 +162,7 @@ export function updateDirector(game, dt) {
 
     let purchases = 0;
     let haulers = 0;
+    let turrets = 0;
 
     while (budget >= COST.scout && purchases < maxPurchases) {
         // Soft throughput guard: stop buying once screen is 80% full, letting
@@ -159,6 +179,17 @@ export function updateDirector(game, dt) {
             && game.rng.chance(HAULER_CHANCE)
         ) {
             type = "hauler";
+        } else if (
+            canTurret
+            && turrets < MAX_TURRETS_PER_WAVE
+            && budget >= COST.turret
+            && game.rng.chance(TURRET_CHANCE)
+        ) {
+            type = "turret";
+        } else if (canSplitter && budget >= COST.splitter && game.rng.chance(SPLITTER_CHANCE)) {
+            type = "splitter";
+        } else if (canKamikaze && budget >= COST.kamikaze && game.rng.chance(KAMIKAZE_CHANCE)) {
+            type = "kamikaze";
         } else if (canSkiff && budget >= COST.skiff && game.rng.chance(SKIFF_CHANCE)) {
             type = "skiff";
         }
@@ -166,10 +197,15 @@ export function updateDirector(game, dt) {
         budget -= COST[type];
         purchases++;
         if (type === "hauler") haulers++;
+        if (type === "turret") turrets++;
 
-        // Group size + formation. Haulers arrive alone; they're a wall, not a swarm.
+        // Group size + formation. Haulers and turrets arrive alone (they're
+        // walls, not swarms); splitters cap at 2 since each one becomes 4.
         const formation = game.rng.pick(formationPool);
-        const count = type === "hauler" ? 1 : game.rng.int(groupMin, groupMax);
+        let count;
+        if (type === "hauler" || type === "turret") count = 1;
+        else if (type === "splitter") count = Math.min(2, game.rng.int(groupMin, groupMax));
+        else count = game.rng.int(groupMin, groupMax);
         formation(game, type, count);
     }
 }

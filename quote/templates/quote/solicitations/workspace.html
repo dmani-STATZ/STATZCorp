@@ -96,7 +96,7 @@
           {% for line in lines %}
             <tr>
               <td>{{ line.line_number|default:"—" }}</td>
-              <td class="font-monospace">{{ line.nsn }}</td>
+              <td class="font-monospace">{{ line.nsn }}{% if line.nsn %} <a href="{% url 'quote:nsn_sources' %}?nsn={{ line.nsn|urlencode }}&amp;sol={{ solicitation.solicitation_number|urlencode }}" target="statz_nsn" class="small ms-1">Find sources</a>{% endif %}</td>
               <td>{{ line.nomenclature|default:"—" }}</td>
               <td class="text-end">{{ line.quantity|default:"—" }} {{ line.unit_of_issue|default:"" }}</td>
               <td class="text-end">{{ line.delivery_days|default:"—" }}</td>

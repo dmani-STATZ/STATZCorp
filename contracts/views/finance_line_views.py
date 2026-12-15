@@ -4,6 +4,7 @@ from decimal import Decimal, InvalidOperation
 
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.db.models import Sum
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, render
@@ -99,9 +100,11 @@ def get_finance_lines(request, clin_id):
         Clin.objects.filter(contract__company=company),
         id=clin_id,
     )
-    lines = ContractFinanceLine.objects.filter(
-        clin=clin, partial__isnull=True
-    ).order_by('created_on')
+    lines = list(
+        ContractFinanceLine.objects.filter(
+            clin=clin, partial__isnull=True
+        ).order_by('created_on')
+    )
 
     lines_data = []
     for line in lines:
@@ -115,22 +118,21 @@ def get_finance_lines(request, clin_id):
             'payment_status': line.payment_status,
         })
 
-    total_billed = sum(l['amount_billed'] for l in lines_data)
+    # total_billed / total_paid cover the CLIN-level lines listed above.
+    # gross and adj_gross come from the model, the same values the page
+    # renders server-side: adj_gross subtracts partial-level lines too and
+    # uses Customer Pay / supplier Paid when they are set.
+    total_billed = sum((line.amount_billed for line in lines), Decimal('0.00'))
     total_paid = sum(l['amount_paid'] for l in lines_data)
-
-    item_val = float(clin.item_value or 0)
-    quote_val = float(clin.quote_value or 0)
-    gross = item_val - quote_val
-    adj_gross = gross - total_billed
 
     return JsonResponse({
         'success': True,
         'finance_lines': lines_data,
         'totals': {
-            'total_billed': total_billed,
+            'total_billed': float(total_billed),
             'total_paid': total_paid,
-            'gross': gross,
-            'adj_gross': adj_gross,
+            'gross': float(clin.gross_before_finance),
+            'adj_gross': float(clin.adjusted_gross),
         }
     })
 
@@ -379,91 +381,107 @@ def add_partial_shipment(request):
 
         ship_date_raw = data.get('ship_date')
         ship_date = parse_date(str(ship_date_raw)) if ship_date_raw else None
+        pod_date_raw = data.get('pod_date')
+        pod_date = parse_date(str(pod_date_raw)) if pod_date_raw else None
 
-        shipment = ClinShipment.objects.create(
-            clin=clin,
-            name=data.get('name') or None,
-            ship_qty=ship_qty,
-            uom=data.get('uom') or clin.uom or '',
-            ship_date=ship_date,
-            comments=data.get('comments') or '',
-            quote_value=quote_value,
-            item_value=item_value,
-            paid_amount=Decimal(str(paid_amount_raw)) if paid_amount_raw not in (None, '') else None,
-            wawf_payment=Decimal(str(wawf_payment_raw)) if wawf_payment_raw not in (None, '') else None,
-            created_by=request.user,
-            modified_by=request.user,
-        )
-
-        # Sync clin ship_qty and ship_date rollup fields
-        from ..views.shipment_views import _sync_clin_ship_fields
-        _sync_clin_ship_fields(clin, request.user)
-
-        # Backfill unit prices on CLIN if missing but derivable from totals
-        # (one-time self-healing write for migrated contracts)
-        if (clin.unit_price is None and
-                clin.item_value and
-                clin.order_qty and
-                float(clin.order_qty) != 0):
+        from .shipment_views import PAYMENT_DATE_FIELDS, parse_optional_date
+        payment_dates = {}
+        for key, (label, _money_field) in PAYMENT_DATE_FIELDS.items():
             try:
-                clin.unit_price = (
-                    Decimal(str(clin.item_value)) /
-                    Decimal(str(clin.order_qty))
+                payment_dates[key] = parse_optional_date(data.get(key), label)
+            except ValueError as exc:
+                return JsonResponse(
+                    {'success': False, 'error': str(exc), 'field': key},
+                    status=400,
                 )
-                clin.save(update_fields=['unit_price'])
-            except (InvalidOperation, ZeroDivisionError):
-                pass
 
-        if (clin.price_per_unit is None and
-                clin.quote_value and
-                clin.order_qty and
-                float(clin.order_qty) != 0):
-            try:
-                clin.price_per_unit = (
-                    Decimal(str(clin.quote_value)) /
-                    Decimal(str(clin.order_qty))
-                )
-                clin.save(update_fields=['price_per_unit'])
-            except (InvalidOperation, ZeroDivisionError):
-                pass
-
-        # --- PaymentHistory rollup for paid_amount and wawf_payment ---
-        from django.contrib.contenttypes.models import ContentType
-        from ..models import PaymentHistory
-
-        today = shipment.ship_date or __import__('datetime').date.today()
-
-        shipment_content_type = ContentType.objects.get_for_model(ClinShipment)
-
-        ROLLUP_FIELDS = [
-            ('paid_amount', 'partial_paid_amount'),
-            ('wawf_payment', 'partial_wawf_payment'),
-        ]
-
-        had_payment_rollup = False
-        for shipment_field, shipment_payment_type in ROLLUP_FIELDS:
-            value = getattr(shipment, shipment_field)
-            if not value:
-                continue
-
-            had_payment_rollup = True
-            PaymentHistory.objects.create(
-                content_type=shipment_content_type,
-                object_id=shipment.id,
-                payment_type=shipment_payment_type,
-                payment_amount=value,
-                payment_date=today,
-                payment_info='Initial value set on shipment creation',
-                reference_number='',
+        with transaction.atomic():
+            shipment = ClinShipment.objects.create(
+                clin=clin,
+                name=data.get('name') or None,
+                ship_qty=ship_qty,
+                uom=data.get('uom') or clin.uom or '',
+                ship_date=ship_date,
+                pod_date=pod_date,
+                comments=data.get('comments') or '',
+                quote_value=quote_value,
+                item_value=item_value,
+                paid_amount=Decimal(str(paid_amount_raw)) if paid_amount_raw not in (None, '') else None,
+                wawf_payment=Decimal(str(wawf_payment_raw)) if wawf_payment_raw not in (None, '') else None,
+                paid_date=payment_dates['paid_date'],
+                wawf_payment_date=payment_dates['wawf_payment_date'],
                 created_by=request.user,
                 modified_by=request.user,
-                company=clin.company,
             )
 
-        if had_payment_rollup:
-            from .shipment_views import _recompute_clin_payment_rollup
-            _recompute_clin_payment_rollup(clin, request.user)
-        # --- end PaymentHistory rollup ---
+            # Sync clin ship_qty and ship_date rollup fields
+            from ..views.shipment_views import _sync_clin_ship_fields
+            _sync_clin_ship_fields(clin, request.user)
+
+            # Backfill unit prices on CLIN if missing but derivable from totals
+            # (one-time self-healing write for migrated contracts)
+            if (clin.unit_price is None and
+                    clin.item_value and
+                    clin.order_qty and
+                    float(clin.order_qty) != 0):
+                try:
+                    clin.unit_price = (
+                        Decimal(str(clin.item_value)) /
+                        Decimal(str(clin.order_qty))
+                    )
+                    clin.save(update_fields=['unit_price'])
+                except (InvalidOperation, ZeroDivisionError):
+                    pass
+
+            if (clin.price_per_unit is None and
+                    clin.quote_value and
+                    clin.order_qty and
+                    float(clin.order_qty) != 0):
+                try:
+                    clin.price_per_unit = (
+                        Decimal(str(clin.quote_value)) /
+                        Decimal(str(clin.order_qty))
+                    )
+                    clin.save(update_fields=['price_per_unit'])
+                except (InvalidOperation, ZeroDivisionError):
+                    pass
+
+            # --- PaymentHistory rollup for paid_amount and wawf_payment ---
+            from django.contrib.contenttypes.models import ContentType
+            from ..models import PaymentHistory
+
+            today = shipment.ship_date or __import__('datetime').date.today()
+
+            shipment_content_type = ContentType.objects.get_for_model(ClinShipment)
+
+            ROLLUP_FIELDS = [
+                ('paid_amount', 'partial_paid_amount', 'paid_date'),
+                ('wawf_payment', 'partial_wawf_payment', 'wawf_payment_date'),
+            ]
+
+            had_payment_rollup = False
+            for shipment_field, shipment_payment_type, date_field in ROLLUP_FIELDS:
+                value = getattr(shipment, shipment_field)
+                if not value:
+                    continue
+
+                had_payment_rollup = True
+                PaymentHistory.objects.create(
+                    content_type=shipment_content_type,
+                    object_id=shipment.id,
+                    payment_type=shipment_payment_type,
+                    payment_amount=value,
+                    payment_date=getattr(shipment, date_field) or today,
+                    payment_info='Initial value set on shipment creation',
+                    reference_number='',
+                    created_by=request.user,
+                    modified_by=request.user,
+                )
+
+            if had_payment_rollup:
+                from .shipment_views import _recompute_clin_payment_rollup
+                _recompute_clin_payment_rollup(clin, request.user)
+            # --- end PaymentHistory rollup ---
 
         return JsonResponse({
             'success': True,

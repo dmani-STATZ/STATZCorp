@@ -8,8 +8,6 @@ from django.views import View
 from django.views.generic.edit import UpdateView
 from django.db import transaction
 from django.db.models import Q, Count
-from django.views.decorators.csrf import csrf_exempt
-from django.utils.decorators import method_decorator
 from django.contrib.contenttypes.models import ContentType
 
 from contracts.forms import IdiqContractForm
@@ -200,10 +198,6 @@ class IdiqContractDetailsCreateView(LoginRequiredMixin, View):
             })
 
 class IdiqContractDetailsDeleteView(LoginRequiredMixin, View):
-    @method_decorator(csrf_exempt)
-    def dispatch(self, *args, **kwargs):
-        return super().dispatch(*args, **kwargs)
-        
     def post(self, request, pk, detail_id):
         try:
             # Log the request data for debugging
@@ -227,7 +221,7 @@ class IdiqContractDetailsDeleteView(LoginRequiredMixin, View):
             
             # Find and delete the detail
             detail = IdiqContractDetails.objects.get(
-                id=detail_id, 
+                id=detail_id,
                 idiq_contract_id=pk
             )
             

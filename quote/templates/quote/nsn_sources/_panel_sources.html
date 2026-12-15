@@ -1,0 +1,88 @@
+{% with s=sources %}
+{% if s.rows %}
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+  <span class="small text-body-secondary">{{ s.visible_count }} compan{{ s.visible_count|pluralize:"y,ies" }} shown</span>
+  {% if s.hidden_other_count %}
+    <button type="button" class="btn btn-outline-secondary btn-sm ms-auto" data-toggle-hidden="other"
+            data-label-show="Show {{ s.hidden_other_count }} hidden catalog reference{{ s.hidden_other_count|pluralize }}"
+            data-label-hide="Hide {{ s.hidden_other_count }} hidden catalog reference{{ s.hidden_other_count|pluralize }}">Show {{ s.hidden_other_count }} hidden catalog reference{{ s.hidden_other_count|pluralize }}</button>
+  {% endif %}
+  {% if s.hidden_foreign_count %}
+    <button type="button" class="btn btn-outline-secondary btn-sm{% if not s.hidden_other_count %} ms-auto{% endif %}" data-toggle-hidden="foreign"
+            data-label-show="Show foreign catalog references ({{ s.hidden_foreign_count }})"
+            data-label-hide="Hide foreign catalog references ({{ s.hidden_foreign_count }})">Show foreign catalog references ({{ s.hidden_foreign_count }})</button>
+  {% endif %}
+</div>
+<div class="table-responsive">
+  <table class="table table-sm align-middle mb-0">
+    <thead>
+      <tr>
+        <th>Company</th>
+        <th>Evidence</th>
+        <th>Parts</th>
+        <th>Location</th>
+        <th>Contact</th>
+        <th>Directory / lead</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for row in s.rows %}
+      <tr{% if row.hidden %} class="d-none" data-hidden-group="{{ row.hidden_group }}"{% endif %} data-cage-row="{{ row.cage }}">
+        <td>
+          <div class="fw-semibold"{% if row.name_title %} title="{{ row.name_title }}"{% endif %}>{{ row.name|default:"Name unknown" }}</div>
+          <div class="small">
+            {% if row.valid_cage %}
+              <a href="{% url 'quote:supplier_research' %}?cage={{ row.cage|urlencode }}" target="statz_entity" class="font-monospace">{{ row.cage }}</a>
+            {% else %}
+              <span class="font-monospace text-body-secondary" title="Not a 5-character CAGE">{{ row.cage }}</span>
+            {% endif %}
+            {% if row.is_ours %}<span class="badge text-bg-primary ms-1">Our CAGE</span>{% endif %}
+            {% if row.status_badge %}<span class="badge text-bg-warning ms-1" title="DLA CAGE status">{{ row.status_label }}</span>{% endif %}
+          </div>
+          {% if row.same_company_as %}<div class="small text-body-secondary">Same company as {{ row.same_company_as|join:", " }}</div>{% endif %}
+          {% if row.hidden %}<div class="small text-danger-emphasis">{{ row.hidden_reason }}</div>{% endif %}
+        </td>
+        <td>
+          <div class="d-flex flex-wrap gap-1">
+            {% for chip in row.chips %}<span class="badge bg-body-secondary text-body border fw-normal">{{ chip }}</span>{% endfor %}
+          </div>
+        </td>
+        <td class="small font-monospace">
+          {% for part in row.parts|slice:":4" %}<div class="text-nowrap">{{ part }}</div>{% endfor %}
+          {% if row.parts|length > 4 %}<div class="text-body-secondary" title="{{ row.parts|join:', ' }}">+{{ row.parts|length|add:"-4" }} more</div>{% endif %}
+        </td>
+        <td class="small">{{ row.location|default:"—" }}</td>
+        <td class="small">
+          {% if row.phone %}<div>{{ row.phone }}</div>{% endif %}
+          {% if row.website_href %}<div><a href="{{ row.website_href }}" target="_blank" rel="noopener noreferrer">Website</a></div>{% elif row.website %}<div>{{ row.website }}</div>{% endif %}
+          {% if not row.phone and not row.website %}<span class="text-body-secondary">—</span>{% endif %}
+        </td>
+        <td class="small">
+          {% if row.directory %}
+            <a href="{{ row.directory.url }}">In directory</a>{% if row.directory.archived %} <span class="badge text-bg-secondary">Archived</span>{% endif %}
+          {% endif %}
+          {% if row.lead %}
+            <div><span class="badge bg-body-secondary text-body border fw-normal">{{ row.lead.status_label }}</span>{% if row.lead.contacts %} · {{ row.lead.contacts }} contact{{ row.lead.contacts|pluralize }}{% endif %}</div>
+            <button type="button" class="btn btn-outline-primary btn-sm mt-1" data-lead-open="{% url 'quote:lead_drawer' row.cage %}?nsn={{ nsn }}{% if sol %}&amp;sol={{ sol|urlencode }}{% endif %}">Open lead</button>
+          {% elif row.valid_cage and not row.directory %}
+            <button type="button" class="btn btn-outline-primary btn-sm" data-lead-open="{% url 'quote:lead_drawer' row.cage %}?nsn={{ nsn }}{% if sol %}&amp;sol={{ sol|urlencode }}{% endif %}">Start lead</button>
+          {% endif %}
+        </td>
+        <td class="text-end">
+          {% if row.can_hide %}
+            <button type="button" class="btn btn-link btn-sm text-danger p-0" data-hide-cage="{{ row.cage }}" data-hide-name="{{ row.name|default:row.cage }}">Hide</button>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% if not s.visible_count %}
+<p class="small text-body-secondary mt-3 mb-0">Every company found is a hidden catalog reference. Use the buttons above to see them.</p>
+{% endif %}
+{% else %}
+<p class="text-body-secondary mb-0">No approved sources, awards or DLA catalog references for this NSN.</p>
+{% endif %}
+{% endwith %}

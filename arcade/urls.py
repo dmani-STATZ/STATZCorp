@@ -12,6 +12,8 @@ urlpatterns = [
     path("marauder/start/", views_marauder.run_start, name="marauder_start"),
     path("marauder/submit/", views_marauder.run_submit, name="marauder_submit"),
     path("marauder/leaderboard/", views_marauder.leaderboard, name="marauder_leaderboard"),
+    path("marauder/hangar/buy/", views_marauder.hangar_buy, name="marauder_hangar_buy"),
+    path("marauder/hangar/loadout/", views_marauder.hangar_loadout, name="marauder_hangar_loadout"),
     # Generic daily-puzzle routes.
     path("<str:game_key>/start/", views.start, name="start"),
     path("<str:game_key>/move/", views.move, name="move"),

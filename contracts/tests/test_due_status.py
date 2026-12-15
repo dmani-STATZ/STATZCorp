@@ -8,6 +8,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from contracts.models import Clin, ClinShipment, Company, Contract
+from users.models import UserCompanyMembership
 from contracts.services.due_status import (
     contract_past_due_q,
     partition_clin_late_status,
@@ -94,6 +95,7 @@ class DueStatusTests(TestCase):
             ship_date=datetime.date(2026, 1, 12),
         )
         user = User.objects.create_user(username="due-status-user", password="pw")
+        UserCompanyMembership.objects.create(user=user, company=self.company, is_default=True)
         self.client.force_login(user)
         content_type = ContentType.objects.get_for_model(Clin)
 

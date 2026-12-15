@@ -30,8 +30,8 @@ Anti-cheat is layered deterrence, not prevention:
 **Phase 1 status: complete** (foundation + difficulty/scoring correction,
 missing service module, salt isolation, unique seed, director ramp).
 
-**Phase 2 outstanding:** replay-guard wiring in `views_marauder.py`,
-`IntegrityError` → 409, rate limiting on `run_start`.
+**Phase 2 status: complete** (replay-guard wiring in `views_marauder.py`,
+`IntegrityError` → 409, rate limiting on `run_start`).
 
 ---
 
@@ -102,3 +102,33 @@ In-scope mail is from `disa.ogden.eis.mbx.wawfnoreply@mail.mil` with subject `No
 **Report.** `python manage.py find_duplicate_idiqs` is read-only. It lists every group of IDIQs sharing a normalized number with pk, status, created date, drive item flag, and dependent counts.
 
 **Contract search.** `contract_search` (`/contracts/search/`, JSON) also returns IDIQs from `search_idiq_contracts()` in `contracts/services/idiq_search.py`. Matching is `idiq_number_expression()` contains `normalize_idiq_number(query)`, scoped to the active company. Closed IDIQs are included (the contract search has no open/closed filter). Max 25 rows, exact match first, then number; `idiq_total` is the uncapped count. Delivery-order counts come from a subquery, not a join + GROUP BY. There is no `union()` across models. The response is `{results, idiqs, idiq_total, idiq_limit}`; every contract row has `idiq` (`None` or `{id, contract_number, url}`) read through the `idiq_contract` join. The Jump to Contract modal (`contract_base.html`) and the lifecycle dashboard box render an IDIQ panel above the contract rows. The DFAS review picker reads `results` only.
+
+---
+
+## POD complete (`contracts` app)
+
+`Clin.pod_complete` is a stored boolean (`default=False`, not null, no index). `Clin.pod_date` is still the MAX of non-null shipment `pod_date` values. Status strings `none` / `partial` / `full` come only from `compute_pod_status` in `contracts/services/pod_status.py`: the flag true means `full`; otherwise `none` when no shipment has a POD date (including zero shipments); otherwise `partial`.
+
+Checking the flag (`POST /contracts/api/clin/<id>/pod-complete/`, name `clin_pod_complete_api`) requires at least one shipment and a POD date on every shipment. Unchecking is always allowed. A short ship quantity (`ship_qty < order_qty`, both set) still saves and returns `qty_warning`. If the flag is on and a shipment change leaves zero shipments or any null `pod_date`, `_sync_clin_ship_fields` clears it. That function and the endpoint are the only writers. Do not compute pod status inline, and do not add `pod_complete` to `ClinForm`.
+
+After deploy, run the hand-run TSQL backfill in `contracts/CONTEXT_contracts.md` (Step 0a, then Step 0b). It is not a Django migration.
+
+The shipments page (`clin_shipments_popup`) is the only place a shipment is added, edited, or deleted. It opens from Finance Audit (POD Date column immediately after Ship Qty, plus a Manage shipments button beside + cost), from the contract management CLIN card, and from CLIN detail's Manage shipments button (list view) or row Edit (`?edit=<id>`). One Add/Edit modal handles both. Money columns on the popup are display-only. Create may send `paid_amount` and `wawf_payment` when those fields are filled, and may send `pod_date`. Quote and item values are derived and are not posted. Edits send logistics fields only through `update_shipment`, which re-derives quote and item value when the quantity changes. CLIN detail shipment rows are read-only. `Clin.pod_date` is locked when the CLIN has shipments. Creating a shipment and its ledger rows is one database transaction. The popup tells the opener via `window.onClinShipmentsChanged`. Finance Audit and CLIN detail set a dirty flag and reload once when the popup closes. Contract management refreshes the selected CLIN card in place. Today buttons use the local calendar date, never `toISOString()`. Every row in the Finance Audit CLIN table has to keep the same column count as the header. The old shipments modal, add-partial modal, and `complete_clin_shipping` stay in the code until Stage 6. Blank shipment labels come only from `contracts/services/shipment_labels.py` (entry order).
+
+Payment source of truth (Stage 7a): on a CLIN with shipments, Paid / Customer Pay live on the shipments and change only through `contracts/services/shipment_payments.py`; see "Payment source of truth" in `contracts/CONTEXT_contracts.md` and the `EDITABLE_FIELDS` allowlist in `transactions/CONTEXT_transactions.md`.
+
+Shipment payment dates (Stage 8): `ClinShipment.paid_date` / `wawf_payment_date` roll up (MAX, never NULL-over) to `Clin.paid_date` / `wawf_recieved`; see "Shipment payment dates" in `contracts/CONTEXT_contracts.md`.
+
+---
+
+## Inventory Dashboard + Public Inventory API (`inventory` app)
+
+**Dashboard.** `/inventory/` is server-side: search (`q`), visibility (`vis` = `all|public|private`), whitelisted sort (`sort`, `dir`), pagination (`page`, `per_page` in 25/50/100). Query logic lives in `inventory/selectors.py` (`build_item_queryset`, `inventory_kpis`). KPI cards come from one `aggregate()` over the whole table. JS is `inventory/static/inventory/js/inventory_dashboard.js`; no inline scripts.
+
+**Public API.** `GET /api/inventory/v1/items/` and `/items/<pk>/` (`inventory/api/`, namespace `inventory_api`) serve `statzcorp-com` server-to-server. Same HMAC scheme as the supplier portal API, separate secrets `INVENTORY_API_KEY` / `INVENTORY_API_HMAC_SECRET`; unset secrets fail closed (401). Only `InventoryItem.is_public=True` rows, and only `id, nsn, description, part_number, manufacturer, quantity`. `/api/inventory/v1/` is in the `LoginRequiredMiddleware` public URL list (`STATZWeb/middleware.py`). Consumer contract: `inventory/INVENTORY_API.md`.
+
+---
+
+## POD vs Customer Pay Report (`contracts` app)
+
+Read-only, GET-only Finance report of POD-complete CLINs / shipments not paid in full (Contract Menu, below On-Time Delivery); full spec in `contracts/CONTEXT_contracts.md` §22.

@@ -3,7 +3,7 @@ import io
 import logging
 import uuid
 
-from django.shortcuts import render, get_object_or_404
+from django.shortcuts import render
 from django.http import JsonResponse
 from django.utils import timezone
 from docx import Document
@@ -22,6 +22,7 @@ from contracts.services.sharepoint_service import (
     upload_bytes_to_folder,
 )
 from ..models import AcknowledgementLetter, AcknowledgmentLetterTemplate, Clin
+from ..services.company_scope import get_scoped_or_404
 from ..forms import AcknowledgementLetterForm
 from suppliers.contact_categories import PRIMARY_CATEGORY_NAME
 from suppliers.models import Contact
@@ -275,7 +276,8 @@ def _template_download_url(template):
 @conditional_login_required
 def acknowledgment_letter_page(request, clin_id):
     """Dedicated full-page editor for the PO acknowledgment letter."""
-    clin = get_object_or_404(
+    clin = get_scoped_or_404(
+        request,
         Clin.objects.select_related('contract', 'supplier', 'supplier__physical_address'),
         id=clin_id,
     )
@@ -299,7 +301,7 @@ def preview_acknowledgment_letter(request, letter_id):
     if request.method != 'POST':
         return JsonResponse({'success': False, 'error': 'POST required.'})
 
-    letter = get_object_or_404(AcknowledgementLetter, pk=letter_id)
+    letter = get_scoped_or_404(request, AcknowledgementLetter, pk=letter_id)
 
     try:
         pdf_bytes = _generate_letter_pdf_bytes(letter)
@@ -320,7 +322,8 @@ def send_acknowledgment_to_contract_folder(request, letter_id):
     if request.method != 'POST':
         return JsonResponse({'success': False, 'error': 'POST required.'})
 
-    letter = get_object_or_404(
+    letter = get_scoped_or_404(
+        request,
         AcknowledgementLetter.objects.select_related('clin__contract'),
         pk=letter_id,
     )
@@ -370,7 +373,8 @@ def get_existing_acknowledgment_pdf(request, letter_id):
     if request.method != 'GET':
         return JsonResponse({'success': False, 'error': 'GET required.'})
 
-    letter = get_object_or_404(
+    letter = get_scoped_or_404(
+        request,
         AcknowledgementLetter.objects.select_related('clin__contract'),
         pk=letter_id,
     )
@@ -456,7 +460,7 @@ def upload_acknowledgment_template(request):
 @conditional_login_required
 def update_acknowledgment_letter(request, letter_id):
     """Update an existing acknowledgment letter."""
-    letter = get_object_or_404(AcknowledgementLetter, id=letter_id)
+    letter = get_scoped_or_404(request, AcknowledgementLetter, id=letter_id)
 
     if request.method == 'POST':
         form = AcknowledgementLetterForm(request.POST, instance=letter)

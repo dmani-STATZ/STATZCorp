@@ -41,7 +41,14 @@ TRACKED = [
     (Clin, "unit_price"),
     (Clin, "price_per_unit"),
     (Clin, "uom"),
+    (Clin, "pod_complete"),
+    (ClinShipment, "ship_qty"),
+    (ClinShipment, "ship_date"),
+    (ClinShipment, "quote_value"),
+    (ClinShipment, "item_value"),
     (ClinShipment, "pod_date"),
+    (ClinShipment, "paid_date"),
+    (ClinShipment, "wawf_payment_date"),
     (ClinSplit, "split_paid"),
     (ContractLevelCharge, "label"),
     (ContractLevelCharge, "action_type"),
@@ -143,7 +150,7 @@ def store_old_state(sender, instance, **kwargs):
                 "item_type", "clin_po_num", "supplier_id", "nsn_id", "ia", "fob",
                 "special_payment_terms_id", "supplier_due_date", "due_date",
                 "order_qty", "ship_qty", "ship_date", "item_value", "quote_value",
-                "unit_price", "price_per_unit", "uom",
+                "unit_price", "price_per_unit", "uom", "pod_complete",
             ).first()
             if row is not None:
                 old_state[key] = {
@@ -164,15 +171,25 @@ def store_old_state(sender, instance, **kwargs):
                     "unit_price": _serialize(row.get("unit_price")),
                     "price_per_unit": _serialize(row.get("price_per_unit")),
                     "uom": _serialize(row.get("uom")),
+                    "pod_complete": _serialize(row.get("pod_complete")),
                 }
         except Exception:
             pass
     elif sender is ClinShipment:
         try:
-            row = ClinShipment.objects.filter(pk=instance.pk).values("pod_date").first()
+            row = ClinShipment.objects.filter(pk=instance.pk).values(
+                "ship_qty", "ship_date", "quote_value", "item_value", "pod_date",
+                "paid_date", "wawf_payment_date",
+            ).first()
             if row is not None:
                 old_state[key] = {
+                    "ship_qty": _serialize(row.get("ship_qty")),
+                    "ship_date": _serialize(row.get("ship_date")),
+                    "quote_value": _serialize(row.get("quote_value")),
+                    "item_value": _serialize(row.get("item_value")),
                     "pod_date": _serialize(row.get("pod_date")),
+                    "paid_date": _serialize(row.get("paid_date")),
+                    "wawf_payment_date": _serialize(row.get("wawf_payment_date")),
                 }
         except Exception:
             pass

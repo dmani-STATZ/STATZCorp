@@ -1,0 +1,29 @@
+{% for block in packaging.blocks %}
+    <div class="nsn-detail-flis-block">
+        <div class="nsn-detail-flis-block-head">
+            <p class="fw-semibold mb-0">{{ block.label }}</p>
+            <button type="button" class="btn btn-outline-brand btn-sm"
+                    data-bs-toggle="modal" data-bs-target="#logisticsModal"
+                    data-flis-copy data-weight="{{ block.weight }}" data-length="{{ block.length }}"
+                    data-width="{{ block.width }}" data-height="{{ block.height }}">
+                Copy to logistics
+            </button>
+        </div>
+        {% if block.weight %}<div>{{ block.weight }} lb</div>{% endif %}
+        {% if block.dimensions %}<div>{{ block.dimensions }} in</div>{% endif %}
+        {% if block.cube %}<div>{{ block.cube }} cu ft (≈ {{ block.cubic_inches }} cu in)</div>{% endif %}
+    </div>
+{% endfor %}
+{% if packaging.codes or packaging.unparsed %}
+    <details class="nsn-detail-flis-block">
+        <summary>All DLA packaging codes</summary>
+        <ul class="nsn-detail-flis-codes">
+            {% for header, value in packaging.codes %}
+                <li>{{ header }}: {{ value }}</li>
+            {% endfor %}
+            {% for header, value in packaging.unparsed %}
+                <li>{{ header }}: {{ value }} (not numeric)</li>
+            {% endfor %}
+        </ul>
+    </details>
+{% endif %}

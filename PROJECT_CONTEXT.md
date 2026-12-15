@@ -39,18 +39,18 @@ Multi-app Django monolith. All apps share one process, one database, one auth la
 **Consumes from other apps:**
 - `products.Nsn` — FK on `Clin`
 - `suppliers.Supplier` — FK on `Clin`; supplier CRUD views live here
-- `processing.SequenceNumber` — PO/TAB number defaults on contract create
+- `intake.SequenceNumber` — PO/TAB number defaults on contract create
 - `users.UserCompanyMembership`, `users.UserSettings` — company membership sync, reminder sidebar window
 
 **Other apps consume from it:**
-- `processing` — writes finalized records into `Contract`/`Clin`
+- `intake` — writes finalized records into `Contract`/`Clin`
 - `reports` — reads schema for AI-assisted query generation
 - `transactions` — signal-tracks `Contract`, `Clin`, `ClinShipment` saves
 - `products`, `suppliers` — URL routing forwards to `contracts` views
 
 **URL prefix:** `/contracts/`
 
-**Critical note:** Multi-tenant. Every queryset on company-scoped models must filter by `request.active_company`. Use `ActiveCompanyQuerysetMixin` on CBVs or manually filter in FBVs. Missing this leaks cross-tenant data.
+**Critical note:** Multi-tenant. Every queryset on company-scoped models must filter by `request.active_company`. Use `ActiveCompanyQuerysetMixin` on CBVs and `contracts/services/company_scope.py` (`get_scoped_or_404` / `scoped`) in FBVs; both read the same `COMPANY_PATHS` map. `contracts/tests/test_company_isolation.py` checks every int-id route. Missing this leaks cross-tenant data.
 
 #### SharePoint Integration
 
@@ -171,7 +171,7 @@ Path construction is **not** duplicated — derivation uses the same drive-relat
 **Other apps consume from it:**
 - `contracts` — supplier CRUD form and views **live in contracts**, not here; this app owns models only
 - `quote` — RFQ targets, supplier quotes, NSN/FSC capability matching (`quote_*` tables)
-- `processing` — supplier matching during contract ingestion
+- `intake` — supplier matching during contract ingestion
 - `reports` — `OpenRouterModelSetting` endpoint for global AI model config
 
 **URL prefix:** `/suppliers/`
@@ -190,7 +190,7 @@ Path construction is **not** duplicated — derivation uses the same drive-relat
 
 **Other apps consume from it:**
 - `contracts` — `Clin` FK to `Nsn`
-- `processing` — NSN matching
+- `intake` — NSN matching
 - `quote` — freight sub-modal writes NSN dimension fields
 
 **URL prefix:** `/products/nsn/` — routes to `contracts.views.NsnUpdateView`/`NsnSearchView`; no standalone views
@@ -205,7 +205,7 @@ Path construction is **not** duplicated — derivation uses the same drive-relat
 **Owns:** `Transaction` (generic FK change rows keyed to any model)
 
 **Consumes from other apps:**
-- `contracts.Contract`, `contracts.Clin`, `contracts.ClinShipment` (`pod_date` only), `suppliers.Supplier` — tracked via signals in `transactions/signals.py`
+- `contracts.Contract`, `contracts.Clin`, `contracts.ClinShipment`, `contracts.ClinSplit`, `contracts.ContractLevelCharge`, `contracts.IdiqContract`, `suppliers.Supplier` — tracked via signals in `transactions/signals.py`
 - `auth.User` — change attribution
 
 **Other apps consume from it:**
@@ -245,7 +245,7 @@ Path construction is **not** duplicated — derivation uses the same drive-relat
 - **Manual SQL deploy boundary:** `dibbs/sql/usp_process_award_staging.sql` and the production `dibbs_we_won_awards` view are not managed by Django migrations. Every SQL-file change must be redeployed manually via SSMS to every environment. Bump the in-body `PROC_VERSION` and `dibbs/services/proc_versions.py` together. `python manage.py verify_stored_procs` compares live vs expected; startup runs it non-blocking.
 - **`scrape_awards` resilience:** Per-date failures are isolated (batch → `FAILED`, loop continues). `MAX_CONSECUTIVE_FAILURES = 3` aborts the remaining queue on systemic faults. Import failures delete that `stage_id`'s staging rows before re-raising. Post-import WARNING when imported awards have empty `award_basic_number_url`.
 - **Stale award staging cleanup:** `python manage.py purge_stale_award_staging --older-than-hours=24 --dry-run`. Never blanket-truncate staging tables.
-- Background tasks (via `core/management/commands/run_background_tasks.py` + `core.ScheduledTask`; WebJob heartbeat every minute, 6 AM–5 PM CT):
+- Background tasks (via `core/management/commands/run_background_tasks.py` + `core.ScheduledTask`; WebJob heartbeat hourly at 11:00–22:00 UTC (6 AM–5 PM CT)):
   - `poll_we_won_today` (15 min): `dibbs/services/poll_we_won_today.py` (wrapped in `dibbs/tasks/poll_we_won_today.py`). Enabled by `WE_WON_POLL_ENABLED=true`. `make_www_session()` (requests only). Inserts `AwardImportBatch` with source `hot_poll`, never touched by nightly reconciliation; nightly `scrape_awards` is the backstop.
   - `file_dfas_receipts` (15 min, run_order 11): `contracts/tasks/dfas_receipts.py`. Guarded by `DFAS_RECEIPTS_ENABLED=true` (read from `os.environ` inside the task; unset means a no-op). Files DFAS payment-notice mail from finance@ into the contract SharePoint folder. See `contracts/CONTEXT_contracts.md`.
   - **Mod leak gate (hot poll):** `parse_awdrecs_html` must populate `Last_Mod_Posting_Date` so MOD rows route to `dibbs_award_mod`, never `WeWonAward` / Intake drafts.
@@ -257,9 +257,9 @@ Path construction is **not** duplicated — derivation uses the same drive-relat
 ---
 
 ### `quote` — DIBBS Quoting Workflow
-**Purpose:** Owns the whole quoting workflow and all its data: solicitation pipeline state, supplier NSN/FSC capabilities + additive matching, RFQ dispatch, `quotes@` mailbox, supplier quotes with landed-cost buildup, bid staging, BQ export, post-award "Our Bids" analytics. Phase 1–4 screens are not built yet (placeholder dashboard).
+**Purpose:** Owns the whole quoting workflow and all its data: solicitation pipeline state, supplier NSN/FSC capabilities + additive matching, RFQ dispatch, `quotes@` mailbox, supplier quotes with landed-cost buildup, bid staging, BQ export, post-award "Our Bids" analytics. Workflow screens are live: solicitation queue, mailbox, bid board with BQ export, Our Bids, and RFQ queue.
 
-**Owns:** `QuoteSolicitation`, `QuoteSupplierNSN`, `QuoteSupplierFSC`, `QuoteCapabilityImport`, `QuoteSolicitationMatch`, `QuoteRFQ`, `QuoteSupplierQuote`, `QuoteBid`, `QuoteEmail`, `QuoteEmailAttachment`, `QuoteEmailSolLink`, `BidOutcome` (all `quote_*` tables)
+**Owns:** `QuoteSolicitation`, `QuoteSupplierNSN`, `QuoteSupplierFSC`, `QuoteCapabilityImport`, `QuoteSolicitationMatch`, `QuoteRFQ`, `QuoteSupplierQuote`, `QuotePackhouseRFQ`, `QuoteBid`, `QuoteEmail`, `QuoteEmailAttachment`, `QuoteEmailSolLink`, `QuoteEmailScan`, `BidOutcome`, and its own settings store `QuoteSetting` / `QuoteSettingChange` / `QuoteTestSend` (registry in `quote/services/app_settings.py`; not `users.UserSettings`) (all `quote_*` tables)
 
 **Supplier capabilities (NSN / FSC lists):** owned and written only by `quote` (`quote/services/capabilities.py`), surfaced from both sides: `/quote/capabilities/` (page + drawer editor + paste / CSV / Excel import with a dry-run review and undo) and inline on the supplier detail page (`suppliers` `#section-capabilities`, gated on Quotes access). Every add re-matches open solicitations; every remove / undo prunes the links it justified.
 
@@ -382,22 +382,22 @@ File format and validation rules are in `release_notes/README-rn.md`.
 ---
 
 ### `inventory` — Warehouse Stock Ledger
-**Purpose:** Inventory catalog by NSN/description/location/quantity; live value dashboard; AJAX autocomplete.
+**Purpose:** Inventory catalog by NSN/description/location/quantity (NSN is not unique: each row is a lot); server-side filtered/sorted/paginated dashboard with On-Hand Value KPIs; AJAX autocomplete; two-way spreadsheet sync with Cori's `Inventory_Tracker.xlsx` (upload → preview → apply → download, `/inventory/sync/`); read-only public inventory API for `statzcorp-com` (`quantity` = on hand).
 
-**Owns:** `InventoryItem`
+**Owns:** `InventoryItem` (incl. `is_public` opt-in flag, `quantity_remaining`, `last_modified`), `InventorySyncRun`, `inventory/selectors.py`, `inventory/sync/`, `inventory/api/`
 
-**Consumes from other apps:** `custom_currency` template filter (shared global)
+**Consumes from other apps:** `custom_currency` template filter (shared global); `products.nsn_utils.nsn_query_variants` (lazy import in selectors); `contracts.utils.excel_utils` (lazy openpyxl wrapper, imported inside `inventory/sync/` functions)
 
-**Other apps consume from it:** Nothing — standalone
+**Other apps consume from it:** Nothing in-repo. External: `statzcorp-com` calls the API server-to-server.
 
-**URL prefix:** `/inventory/`
+**URL prefix:** `/inventory/`; API `/api/inventory/v1/` (namespace `inventory_api`, HMAC auth, `INVENTORY_API_KEY` / `INVENTORY_API_HMAC_SECRET`, in the `LoginRequiredMiddleware` public URL list). Contract: `inventory/INVENTORY_API.md`.
 
 ---
 
 ### `tools` — PDF Utilities
-**Purpose:** Staff-facing PDF merge, split, page-delete operations via web UI. No persistent models.
+**Purpose:** Staff-facing PDF merge, split, page-delete, fill, and shrink operations via web UI. No persistent models for those tools.
 
-**Owns:** Stateless PDF operations (pypdf); Scan Inbox backend — Graph mailbox I/O (`scan_inbox_graph.py`), append-only **`ScanFilingLog`**, contract search and read-only destination resolution, SharePoint filing via `scan_inbox_sharepoint.py` (CLI: `scan_inbox`; probe: `scan_inbox_probe`).
+**Owns:** Stateless PDF operations (`pypdf`, `pypdfium2==5.13.0`, Pillow); Scan Inbox backend — Graph mailbox I/O (`scan_inbox_graph.py`), append-only **`ScanFilingLog`**, contract search and read-only destination resolution, SharePoint filing via `scan_inbox_sharepoint.py` (CLI: `scan_inbox`; probe: `scan_inbox_probe`).
 
 **Consumes from other apps:** None
 
@@ -447,7 +447,7 @@ File format and validation rules are in `release_notes/README-rn.md`.
 | Global AI model config | `suppliers.OpenRouterModelSetting` | `suppliers` enrichment, `reports` AI stream |
 | Reminder footer pill / popup counts | `contracts/context_processors.py` | All templates extending `contract_base.html` |
 | PO/TAB sequence numbers | `intake.SequenceNumber` | `intake` finalization into `contracts.Contract`; `initialize_sequence_numbers` management command |
-| Field-change audit | `transactions/signals.py` | `contracts.Contract`, `contracts.Clin`, `contracts.ClinShipment` (`pod_date`), `suppliers.Supplier` |
+| Field-change audit | `transactions/signals.py` | `contracts.Contract`, `contracts.Clin`, `contracts.ClinShipment`, `contracts.ClinSplit`, `contracts.ContractLevelCharge`, `contracts.IdiqContract`, `suppliers.Supplier` |
 | Background task registry | `core.ScheduledTask` + `core/management/commands/run_background_tasks.py` | `dibbs/tasks/`, other app task modules |
 | CSS / design system | `static/css/theme-vars.css`, `app-core.css`, `utilities.css` | All templates |
 | Microsoft Graph API token | `users.UserOAuthToken` | `quote` (RFQ mail, planned), `intake` (award mail) |
@@ -493,16 +493,16 @@ File format and validation rules are in `release_notes/README-rn.md`.
 
 ### When changing `Contract` or `Clin` fields
 Required updates: `contracts/models.py` + migration + `contracts/forms.py` + affected `contracts/views/*` + templates + `contracts/CONTRACTS_APP_CURRENT_STATE.md`.
-Downstream: `processing/models.py` finalization mapping, `transactions/signals.py` tracked fields.
+Downstream: `intake/finalize.py` finalization mapping, `transactions/signals.py` tracked fields.
 
 ### When changing `Supplier` fields
 Required: `suppliers/models.py` + migration + `contracts/forms.py` (`SupplierForm`) + `contracts/views/supplier_views.py` + `templates/suppliers/*` + `transactions/signals.py`.
 
 ### When changing `Nsn` fields
-Required: `products/models.py` + migration + `contracts/forms.py` (`NsnForm`) + `contracts/views/nsn_views.py`/`idiq_views.py` + `processing` matching views + raw SQL in `SQL/migrate_data.sql` if table/column names change.
+Required: `products/models.py` + migration + `contracts/forms.py` (`NsnForm`) + `contracts/views/nsn_views.py`/`idiq_views.py` + `intake` matching views + raw SQL in `SQL/migrate_data.sql` if table/column names change.
 
-### When sending data from `processing` → `contracts`
-Finalization is the only write path. Never write `Contract`/`Clin` from processing views outside of the finalization functions (`finalize_contract`, `finalize_idiq_contract`).
+### When sending data from `intake` → `contracts`
+Finalization is the only write path. Never write `Contract`/`Clin` from intake views outside of the finalization function (`finalize_draft` in `intake/finalize.py`).
 
 
 ### When using `request.active_company`
@@ -566,8 +566,16 @@ The `tags` array will fail validation if it does not contain exactly two items:
 ## Anthropic API Budget Tracker
 - Model: `core.APIBudget` (singleton, pk=1) tracks estimated running balance. `core.APIUsageLog` logs every call with model, tokens, cost, and call site.
 - Central wrapper: `core.anthropic_client.call_anthropic(payload, call_site)` — all Anthropic API calls must route through this. It has no budget/rate-limit context manager and no `with` statement; the only retry logic is an HTTP-429 backoff loop. Callers are expected to wrap it in their own `except Exception`.
-- Callers as of 2026-09-14: `intake/pdf_parser.py` (×3, each locally guarded), `reports/views.py::_call_ai_sql_builder` (guarded by all three of its callers), `mailer/tasks/generate_ai.py::process_ai_snippets` (per-campaign `try/except Exception`), `dibbs/services/competitor_supplier_intel.py::_extract_award_entities_via_claude_api` (guarded). All are adequately guarded.
-- Pricing constants in `core/anthropic_client.py` — update `MODEL_PRICING` when adding new models.
+- Callers as of 2026-11-06: `intake/pdf_parser.py` (×3, each locally guarded), `reports/views.py::_call_ai_sql_builder` (guarded by all three of its callers), `mailer/tasks/generate_ai.py::process_ai_snippets` (per-campaign `try/except Exception`), `dibbs/services/competitor_supplier_intel.py::_extract_award_entities_via_claude_api` (guarded), `suppliers/views.py::call_openrouter_for_supplier`, `dibbs/services/sol_analysis.py::analyze_solicitation_pdf` (guarded by `parse_pdf_data_backlog`), `quote/services/email_scan.py::run_scan` (call site `quote_email_scan`, `timeout=100`, guarded; failures become a failed `QuoteEmailScan` row). All are adequately guarded. `call_anthropic` takes an optional `timeout=` (default `ANTHROPIC_TIMEOUT_SECONDS`).
+- Models: Claude Haiku 5.5 (`CLAUDE_HAIKU_MODEL`) and Claude Sonnet 5.5 (`CLAUDE_SONNET_MODEL`). Model IDs live ONLY as these constants in `core/anthropic_client.py`.
+- Pricing constants in `core/anthropic_client.py` — update `MODEL_PRICING` when adding new models. Haiku 5.5 switches both input and output to the long-context rate when `input_tokens > 100_000`. Legacy model keys stay in `MODEL_PRICING` for rollback.
+- Rules:
+  - Every Claude call goes through `core.anthropic_client.call_anthropic()`; the `anthropic` SDK is not used.
+  - Never hardcode a Claude model string. Import `CLAUDE_HAIKU_MODEL` / `CLAUDE_SONNET_MODEL`.
+  - Never send `temperature`, `top_p`, `top_k`, `budget_tokens`, forced `tool_choice`, `thinking: {"type": "disabled"}`, or an assistant prefill (each returns a 400 on the 5.5 models).
+  - Always read response text with `extract_text()`, never `content[0]` (responses can start with `thinking` blocks).
+  - Per-model thinking and effort live in `MODEL_REQUEST_DEFAULTS`, applied by `prepare_payload()` inside `call_anthropic()`. Change them there, not at call sites.
+  - The supplier-enrich model is stored in the database (`suppliers.models.OpenRouterModelSetting.model_name`) and must be updated by hand when models change.
 - Context processor `core.context_processors.api_budget` injects `api_budget` and `api_budget_calls_today` into superuser requests only.
 - Budget card partial: `core/templates/core/partials/api_budget_card.html` — included on Intake Queue, Processing Queue, Reports hub, and Index pages inside `{% if request.user.is_superuser %}`.
 - Sync URL: `core:sync_api_budget` (POST) — superuser only, sets balance to match Anthropic console.

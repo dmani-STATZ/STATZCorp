@@ -9,9 +9,9 @@ app once complete.
 Drafts are not reported on, not queried for BI, and not a system of record.
 
 ## Visual Language
-Templates intentionally mirror `processing/` so analysts learning the new system
-see familiar UI. The backend, however, is JSON-backed with Pydantic validation
-rather than the wide-column staging tables `processing` uses.
+Templates intentionally mirror the old contract-queue look so analysts learning
+the new system see familiar UI. The backend, however, is JSON-backed with
+Pydantic validation rather than wide-column staging tables.
 
 ## Data Model
 
@@ -56,6 +56,10 @@ all contracts entering the intake queue (regardless of source).
 | `has_award` | A `DibbsAward` row exists for this identity |
 | `dibbs_award` | FK → `dibbs.DibbsAward` (`SET_NULL`) |
 | `contract` | FK → `contracts.Contract` (`SET_NULL`); set when the live contract is detected |
+| `ingestion_source` | First-touch source of the row: `dibbs_scrape`, `dibbs_poll`, `pdf_upload`, `manual` or `legacy` (`blank`, default `''`) |
+| `created_by` | FK → user (`SET_NULL`); **write-once** — who put the contract into intake |
+| `draft_worked_by` | FK → user (`SET_NULL`); **write-once** — who first worked the draft (latched with `draft_worked_at`) |
+| `finalized_by` | FK → user (`SET_NULL`); **write-once** — who finalized it into a live contract (latched with `live_contract_at`) |
 | `first_seen_at` | **Latched** — when the identity first entered the ledger |
 | `draft_created_at` | **Latched** — a `DraftContract` was created |
 | `draft_worked_at` | **Latched** — draft observed as worked (proxy; see AGENTS_intake.md) |
@@ -117,9 +121,14 @@ for which `data` keys land on which canonical columns.
   redirect to editor
 - `intake:release_draft` — `POST /intake/drafts/<pk>/release/`
 - `intake:delete_draft` — `POST /intake/drafts/<pk>/delete/`
+- `intake:create_draft` — `POST /intake/drafts/create/` — create a new manual draft
 - `intake:edit_draft` — `GET /intake/drafts/<pk>/edit/` — JSON-backed editor
   (requires user to hold the lock)
 - `intake:save_draft` — `POST /intake/drafts/<pk>/save/` — write JSON under lock
+- `intake:autosave_draft` — `POST /intake/drafts/<pk>/autosave/` — save under lock
+  without leaving the editor
+- `intake:remove_packaging` — `POST /intake/drafts/<pk>/remove-packaging/` —
+  remove one packaging row from the draft
 - `intake:mark_ready` — `POST /intake/drafts/<pk>/mark-ready/` — save +
   transition to `ready_for_review` + release lock
 - `intake:cancel_draft` — `POST /intake/drafts/<pk>/cancel/` — transition to
@@ -129,6 +138,15 @@ for which `data` keys land on which canonical columns.
 - `intake:finalize_direct` — `POST /intake/drafts/<pk>/finalize-direct/` —
   save + finalize in one step (lock retained through both phases; bypasses
   the review queue)
+- `intake:email_compose` — `GET /intake/email-compose/` — contract email composer
+- `intake:send_contract_email` — `POST /intake/send-email/` — send the composed
+  contract email
+- `intake:upload_pdfs` — `POST /intake/upload/` — PDF drag-and-drop ingestion;
+  returns one result per file
+- `intake:scan_sharepoint_drafts` — `POST /intake/api/scan-sharepoint/` —
+  SharePoint scan API; returns one result per folder
+- `intake:fetch_dibbs_pdf` — `POST /intake/drafts/<pk>/fetch-dibbs-pdf/` — fetch
+  the DIBBS award PDF for the draft
 - `intake:update_draft_company` — `POST /intake/drafts/<pk>/update-company/` — staff/superuser only, updates DraftContract.company
 - `intake:award_ledger` — `GET /intake/ledger/` — **read-only** Award Ledger
   page (Stage 2). Mirrors the DIBBS awards table with the lifecycle overlay so
@@ -283,7 +301,7 @@ intake/matchers.py apply_match and clear_match.
 PO Number is display-only in the editor (`Assigned at finalization`). It is
 minted during finalization for AWD, PO, DO, and INTERNAL contract types via
 `intake/services/po_sequence.py::mint_intake_po_number()` (raw T-SQL cursor
-against the shared `processing_sequencenumber` table, id=1). The same integer
+against the shared `intake_sequencenumber` table, id=1). The same integer
 is written to `Contract.po_number` and to `Clin.po_number` and
 `Clin.clin_po_num` for every CLIN under the contract. IDIQ, MOD, and AMD
 types do not receive a PO number. Minting runs inside `finalize.py`'s
@@ -441,13 +459,13 @@ If `order_qty` is missing or unparseable, per-unit fields are stored but the
 corresponding totals are left `None` (finalization still succeeds).
 
 **PO number minting** — AWD, PO, DO, and INTERNAL finalization atomically
-increments `processing_sequencenumber.po_number` via raw T-SQL cursor
+increments `intake_sequencenumber.po_number` via raw T-SQL cursor
 (`intake/services/po_sequence.py::mint_intake_po_number`), stamps
 `Contract.po_number`, and bulk-updates all child `Clin` rows
 (`po_number` + `clin_po_num`). IDIQ/MOD/AMD do not receive a PO. Minting
 runs inside the existing `transaction.atomic()` — a failed finalization
 rolls back the sequence increment automatically. Intake does NOT import
-`processing.models.SequenceNumber`.
+`SequenceNumber` from another app — it owns `intake.models.SequenceNumber`.
 
 URL: `intake:finalize_draft` → `POST /intake/drafts/<pk>/finalize/`
 (requires lock + status=`ready_for_review`). On success for AWD/PO/DO/INTERNAL,
@@ -551,7 +569,7 @@ trigger a per-row SP rescan. The Docs button is now icon-only.
 - `DraftContract` model + migrations
 - Pydantic schemas for all seven contract types
 - Lock model + helpers + clear-stale management command
-- Queue page (cloned visual language from `processing/contract_queue.html`)
+- Queue page (cloned visual language from the retired contract queue page)
 - Admin with stale-lock filter, summary column, and bulk-clear action
 - **JSON-backed editor** with Save / Mark Ready / Cancel flows, all asserting
   the soft lock before write
@@ -567,10 +585,10 @@ trigger a per-row SP rescan. The Docs button is now icon-only.
 - **`ContractFinanceLine` shred** — attaches root-level finance_lines to the
   first canonical CLIN
 - **DIBBS ingestion** — `intake/services/queue_we_won_drafts.py` is called
-  automatically as a piggyback inside `scrape_awards` (the daily WebJob)
-  immediately after Processing queue injection. Creates skeleton DraftContracts
-  (status=queued, pdf_parse_status=no_pdf) for the same STATZ-won awards
-  injected into the Processing queue. No manual command needed.
+  automatically as a piggyback inside `scrape_awards` (the daily WebJob) and
+  `poll_we_won_today`, immediately after the award import. Creates skeleton
+  DraftContracts (status=queued, pdf_parse_status=no_pdf) for the STATZ-won
+  awards in that batch. No manual command needed.
 - **Finalization email** — On Contract-creating finalize paths, the
   "Finalize Draft → Contract" button POSTs via AJAX (`X-Requested-With:
   XMLHttpRequest`). The server returns `{"ok": true, "compose_url": "..."}`.
@@ -606,9 +624,6 @@ PDF upload creates folder — `upload_pdfs` calls `create_draft_sharepoint_folde
 ## Not Yet Built (explicitly out of scope)
 - CSV ingestion path — depends on an external group that has not delivered
   the CSV feed; deferred indefinitely
-- "Add new" inline creation from the matcher modal
-- "Add new" inline creation from the matcher modal (parity with processing's
-  "Add as new Buyer/NSN/Supplier" buttons)
 
 ## Coupling
 - Reads `contracts.models.Contract` for the "Already in DB" queue badge and

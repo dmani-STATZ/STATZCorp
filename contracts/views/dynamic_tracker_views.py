@@ -1,6 +1,6 @@
 import json
 import uuid
-from django.shortcuts import render, get_object_or_404, redirect
+from django.shortcuts import render, redirect
 from django.contrib.auth.decorators import login_required
 from django.contrib import messages
 from django.http import JsonResponse
@@ -11,6 +11,7 @@ from django.utils.safestring import mark_safe
 from django.views.decorators.http import require_POST
 
 from ..models import TrackerSchema, ContractRecord, Contract
+from ..services.company_scope import get_scoped_or_404
 
 
 def _normalize_select_options(options):
@@ -70,10 +71,7 @@ def tracker_create(request):
 
 @login_required
 def tracker_detail(request, schema_id):
-    schema = get_object_or_404(TrackerSchema, pk=schema_id)
-    if getattr(request, 'active_company', None):
-        if schema.company != request.active_company:
-            return JsonResponse({'error': 'Not found'}, status=404)
+    schema = get_scoped_or_404(request, TrackerSchema, pk=schema_id)
 
     records_qs = (ContractRecord.objects
                   .filter(schema=schema, is_closed=False)
@@ -106,15 +104,12 @@ def tracker_detail(request, schema_id):
 
 
 def _tracker_schema_for_request(request, schema_id):
-    schema = get_object_or_404(TrackerSchema, pk=schema_id)
-    if getattr(request, 'active_company', None) and schema.company != request.active_company:
-        return None
-    return schema
+    return get_scoped_or_404(request, TrackerSchema, pk=schema_id)
 
 
 @login_required
 def api_schema(request, schema_id):
-    schema = get_object_or_404(TrackerSchema, pk=schema_id)
+    schema = get_scoped_or_404(request, TrackerSchema, pk=schema_id)
     return JsonResponse({'columns': schema.columns})
 
 
@@ -162,7 +157,7 @@ def api_update_column_width(request, schema_id):
 @login_required
 @require_POST
 def api_add_column(request, schema_id):
-    schema = get_object_or_404(TrackerSchema, pk=schema_id)
+    schema = get_scoped_or_404(request, TrackerSchema, pk=schema_id)
     try:
         body = json.loads(request.body)
     except json.JSONDecodeError:
@@ -199,7 +194,7 @@ def api_add_column(request, schema_id):
 @login_required
 @require_POST
 def api_add_record(request, schema_id):
-    schema = get_object_or_404(TrackerSchema, pk=schema_id)
+    schema = get_scoped_or_404(request, TrackerSchema, pk=schema_id)
     try:
         body = json.loads(request.body)
     except json.JSONDecodeError:
@@ -208,7 +203,7 @@ def api_add_record(request, schema_id):
     contract_id = body.get('contract_id')
     contract = None
     if contract_id:
-        contract = get_object_or_404(Contract, pk=contract_id)
+        contract = get_scoped_or_404(request, Contract, pk=contract_id)
 
     record = ContractRecord.objects.create(
         schema=schema,
@@ -230,7 +225,7 @@ def api_add_record(request, schema_id):
 @login_required
 @require_POST
 def api_update_record(request, record_id):
-    record = get_object_or_404(ContractRecord, pk=record_id)
+    record = get_scoped_or_404(request, ContractRecord, pk=record_id)
     try:
         body = json.loads(request.body)
     except json.JSONDecodeError:
@@ -290,7 +285,7 @@ def api_search_contracts(request):
 @login_required
 @require_POST
 def api_delete_record(request, record_id):
-    record = get_object_or_404(ContractRecord, pk=record_id)
+    record = get_scoped_or_404(request, ContractRecord, pk=record_id)
     record.delete()
     return JsonResponse({'status': 'success'})
 
@@ -298,7 +293,7 @@ def api_delete_record(request, record_id):
 @login_required
 @require_POST
 def api_close_record(request, record_id):
-    record = get_object_or_404(ContractRecord, pk=record_id)
+    record = get_scoped_or_404(request, ContractRecord, pk=record_id)
     record.is_closed = True
     record.closed_at = timezone.now()
     record.save(update_fields=['is_closed', 'closed_at'])
@@ -308,7 +303,7 @@ def api_close_record(request, record_id):
 @login_required
 @require_POST
 def api_update_column(request, schema_id, column_id):
-    schema = get_object_or_404(TrackerSchema, pk=schema_id)
+    schema = get_scoped_or_404(request, TrackerSchema, pk=schema_id)
     try:
         body = json.loads(request.body)
     except json.JSONDecodeError:
@@ -349,7 +344,7 @@ def api_update_column(request, schema_id, column_id):
 @login_required
 @require_POST
 def api_reorder_columns(request, schema_id):
-    schema = get_object_or_404(TrackerSchema, pk=schema_id)
+    schema = get_scoped_or_404(request, TrackerSchema, pk=schema_id)
     try:
         body = json.loads(request.body)
     except json.JSONDecodeError:
@@ -387,7 +382,7 @@ def api_reorder_columns(request, schema_id):
 @login_required
 @require_POST
 def api_delete_column(request, schema_id, column_id):
-    schema = get_object_or_404(TrackerSchema, pk=schema_id)
+    schema = get_scoped_or_404(request, TrackerSchema, pk=schema_id)
     cols = list(schema.columns)
     target = next((c for c in cols if c['id'] == column_id), None)
     if not target:
