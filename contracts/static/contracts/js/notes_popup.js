@@ -23,6 +23,8 @@
     const csrf = document.querySelector('[name=csrfmiddlewaretoken]').value;
     let tab, editing, baseline, loadingDetail, saving = false;
     let historyVersion = 0;
+    const params = new URLSearchParams(location.search);
+    let sourceNote = params.get('note');
     window.isPinned = false;
 
     for (const user of JSON.parse(users.dataset.users || '[]')) {
@@ -156,6 +158,14 @@
             filterHistory();
             highlight();
             panel.scrollTop = 0;
+            if (sourceNote) {
+                const card = [...panel.querySelectorAll('.js-note-expand')].find(el => el.dataset.noteId === sourceNote);
+                sourceNote = null;
+                if (card) {
+                    card.scrollIntoView({ block: 'nearest' });
+                    card.click();
+                } else message('The linked note is no longer available.', true);
+            }
         } catch (err) {
             if (version !== historyVersion) return;
             byId('notes-count').textContent = 'Could not load notes.';
@@ -360,6 +370,8 @@
         pin.setAttribute('aria-pressed', String(window.isPinned));
         pin.title = window.isPinned ? 'Pinned to this contract' : 'Unpinned — follows active contract';
     });
-    selectTab(buttons.find(button => button.classList.contains('active')) || buttons[0]);
+    const line = params.get('tab') === 'clin' && buttons.find(button =>
+        button.dataset.tabType === 'clin' && button.dataset.tabId === params.get('clin'));
+    selectTab(line || buttons.find(button => button.classList.contains('active')) || buttons[0]);
     arrows();
 })();

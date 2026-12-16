@@ -10,6 +10,7 @@ from django.db import transaction
 from django.db.models import Count, Q
 
 from contracts.models import Clin, Contract, Note, Reminder
+from contracts.services import note_activity
 
 ACK_FOLLOWUP = 'ack_followup'
 FIRST_CHECKIN = 'first_checkin'
@@ -336,9 +337,11 @@ def reminder_status_for_contract(contract: Contract, today: date) -> dict[str, A
     }
 
 
+@transaction.atomic
 def extend_reminder(
     reminder: Reminder,
     *,
+    actor=None,
     days: int | None = None,
     new_date: date | None = None,
     today: date,
@@ -354,6 +357,7 @@ def extend_reminder(
     if reminder.reminder_date is None:
         raise ValueError('Reminder has no reminder_date.')
 
+    previous_date = reminder.reminder_date
     if reminder.original_reminder_date is None:
         reminder.original_reminder_date = reminder.reminder_date
 
@@ -374,6 +378,8 @@ def extend_reminder(
             'extension_count',
         ]
     )
+    note_activity.reminder_event(reminder, actor, 'extended',
+                                 f'{previous_date} → {reminder.reminder_date}')
     return reminder
 
 
@@ -414,6 +420,7 @@ def _is_already_set(
     ).exists()
 
 
+@transaction.atomic
 def create_note_reminder(
     *,
     user,
@@ -436,7 +443,7 @@ def create_note_reminder(
         created_by=user,
         company=company,
     )
-    return Reminder.objects.create(
+    reminder = Reminder.objects.create(
         reminder_title=label.strip()[:50],
         reminder_text=label.strip(),
         reminder_date=reminder_date,
@@ -446,6 +453,8 @@ def create_note_reminder(
         note=note,
         preset_key=preset_key,
     )
+    note_activity.created(reminder, user)
+    return reminder
 
 
 def bulk_create_note_reminders(*, user, contract: Contract, rows: list[dict]) -> dict[str, Any]:

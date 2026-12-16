@@ -1,0 +1,56 @@
+{% extends "contracts/notes_popup_base.html" %}
+{% load static %}
+{% block title %}Activity · {{ contract.contract_number }}{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'contracts/css/workspace.css' %}?v={{ cache_version }}">{% endblock %}
+{% block content %}
+<main class="work-app activity">
+    <header class="work-header">
+        <div><div class="work-eyebrow">{{ contract.contract_number }} &nbsp; / &nbsp; {{ request.active_company.name }}</div>
+        <h1>Activity timeline</h1></div>
+        <a class="work-light" href="{% url 'contracts:notes_popup' contract.pk %}">Back to notes</a>
+    </header>
+    <form class="work-filters activity-filters" method="get">
+        <input type="hidden" name="tab" value="activity">
+        <label>Search<input type="search" name="q" placeholder="Notes or changes" value="{{ filters.q }}"></label>
+        <label>Employee<input type="search" name="actor" placeholder="Username" value="{{ filters.actor }}"></label>
+        <label>Record<select name="target">
+            <option value="">All records</option>
+            <option value="contract" {% if filters.target == 'contract' %}selected{% endif %}>Contract</option>
+            <option value="finance" {% if filters.target == 'finance' %}selected{% endif %}>Finance</option>
+            {% for id, label in lines %}<option value="{{ id }}" {% if filters.target == id %}selected{% endif %}>CLIN {{ label }}</option>{% endfor %}
+        </select></label>
+        <label>Activity<select name="kind">
+            <option value="">All activities</option>
+            {% for key, label in events.items %}<option value="{{ key }}" {% if filters.kind == key %}selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select></label>
+        <label>From<input type="date" name="start" value="{{ filters.start }}"></label>
+        <label>Through<input type="date" name="end" value="{{ filters.end }}"></label>
+        <button class="work-primary">Apply filters</button><a href="?tab=activity">Clear</a>
+    </form>
+    <section class="activity-feed">
+        <div class="feed-summary"><strong>{{ page.paginator.count }} activit{{ page.paginator.count|pluralize:"y,ies" }}</strong>
+        <span>Newest first · Older notes show current text. Change history starts with this release.</span></div>
+        {% for row in rows %}
+        {% ifchanged row.when|date:"Y-m-d" %}<h2>{{ row.when|date:"l, M j, Y" }}</h2>{% endifchanged %}
+        <article class="activity-row">
+            <time datetime="{{ row.when|date:'c' }}">{{ row.when|date:"g:i A" }}</time>
+            <div class="activity-body">
+                <div class="work-eyebrow">{{ row.label }} &nbsp; / &nbsp; {{ row.actor.username|default:"Unknown user" }}</div>
+                <h3>{{ row.action }}</h3>
+                {% if row.event %}
+                    {% if row.event.detail %}<p>{{ row.event.detail }}</p>{% endif %}
+                    <details><summary>Current note</summary><p>{{ row.note.note }}</p></details>
+                {% else %}
+                    <p>{{ row.note.note }}</p>
+                    {% for reminder in row.note.linked %}
+                    <div class="activity-current">Current reminder · {{ reminder.reminder_title }} · {{ reminder.reminder_user.username|default:"Unassigned" }} · {% if reminder.reminder_completed %}Completed {{ reminder.reminder_completed_date|date:"M j, Y" }}{% else %}{{ reminder.reminder_date|date:"M j, Y"|default:"No date" }}{% endif %}{% if reminder.extension_count %} · Extended {{ reminder.extension_count }} time{{ reminder.extension_count|pluralize }}{% endif %}</div>
+                    {% endfor %}
+                {% endif %}
+            </div>
+            <a href="?{{ row.link }}">Open note</a>
+        </article>
+        {% empty %}<div class="work-empty">No activity matches these filters. <a href="?tab=activity">Show all activity</a></div>{% endfor %}
+        {% include 'contracts/partials/work_pager.html' %}
+    </section>
+</main>
+{% endblock %}

@@ -270,7 +270,7 @@ Authenticated, company-scoped (match `TrackerSchema.company` to `request.active_
 - `reminders_popup_add` and non-AJAX `reminders_popup_edit` redirect to `contracts:reminders_popup` with no query string (default **Due Now** view). Other popup flows use `HTTP_REFERER` where applicable (`toggle_reminder`, `delete_reminder` non-AJAX).
 This pattern (popup_base + popup view + popup_add + popup_edit) is the approved pattern for future popup windows (e.g. Notes).
 
-**Reminders popup v1 (2026-05):** Default view is `due_and_overdue` (no query params): non-completed reminders with `reminder_date <= today`, matching the footer pill (`footer_overdue_count` + `footer_due_today_count`). Toggle **Due Now** vs **All Pending** (`?due=all&status=pending`, all non-completed sorted by due date ASC, paginated 50). **Completed** is a separate link (`?status=completed`). Card body opens `#reminderDetailModal` (read-only; **Mark Complete** via `fetch` to `mark_reminder_complete` — no `<form>` in that modal). Pencil opens `#editReminderModal`; save uses AJAX to `reminders_popup_edit` and updates the card in the DOM. Delete is a text link + `confirm()` + AJAX to `delete_reminder`. After complete/delete (and on popup load), `window.opener.patchReminderFooterPill()` syncs the parent pill when an opener exists.
+**Personal reminders dashboard:** The footer opens `reminders_popup`. Its GET uses `services/reminder_dashboard.dashboard` for the current user and active company. POST uses the same route and CSRF, locks the owned reminder, and checks its date and completion state. Extend via `services/reminders.extend_reminder`. Save filters only in user/company-specific browser storage. Due now includes all open dates through the local business date. Any prior date is overdue. Missing dates have their own view. Keep the opener footer in sync after changes.
 
 **ReminderListView (`/contracts/reminders/`):** On a fresh visit with no query params it still defaults `status` to `pending` (all non-completed) with the existing `?due=` chip behavior (`due=all` sentinel = no due slice). Popup and list defaults differ intentionally.
 
@@ -339,6 +339,11 @@ This pattern (popup_base + popup view + popup_add + popup_edit) is the approved 
 - Do **not** modify `contracts/services/sharepoint_service.py` for scanner work; extend `contracts/services/folder_scan/` instead. Do **not** change `sharepoint_paths.py` for scanner work except the sanctioned ID-first resolver branches.
 - `intake_draft_documents_browser_view`, `intake_draft_details_api`, and `set_draft_file_path_api` are intake-facing views that live in `documents_views.py` because they reuse the shared browser template and SharePoint service layer. They import from `intake.*` internally (lazy imports inside the function body) to avoid circular imports at module level.
 - All file API endpoints support triple-gate authorization via `_authorize_contract_or_draft()` in `documents_views.py`: exactly one of `contract_id` (company-scoped contract), `draft_id` (intake draft with company membership), or `idiq_id` (`IdiqContract` exists — no company filter). Any new file API endpoint must accept all three gates.
+
+### Contract activity timeline
+- Open `notes_popup?tab=activity`. Scope original notes and changes through the active company and the selected contract or its CLINs. Keep Finance separate on the individual note tabs. Timeline links must reopen the correct target and use normal note permissions.
+- `NoteActivity` is tied to its source note. Existing notes supply the creation rows. Use `services/note_activity.py` inside the original transaction for new edits, reminders, completions, extensions, transfers and deletions. Never manufacture previous events or copy note bodies into activity details. Deleting a note also removes its activity.
+- Migration `0108_note_activity` is required before deploying the writers.
 
 ### Notes popup window
 - `contracts/views/note_views.py` — `notes_popup`, `notes_popup_tab`, `note_detail_json` views

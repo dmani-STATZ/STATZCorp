@@ -1,18 +1,17 @@
 import json
 
-from django.shortcuts import render, get_object_or_404, redirect
+from django.shortcuts import render
 from django.views.generic import ListView
 from django.contrib import messages
 from django.urls import reverse
 from django.http import JsonResponse, HttpResponseRedirect
 from django.utils import timezone
-from django.db.models import Q
-from django.core.paginator import Paginator
+from django.db import transaction
 from django.views.decorators.http import require_GET, require_POST
 from datetime import date, timedelta
 
 from STATZWeb.decorators import conditional_login_required
-from contracts.services import reminders as reminder_service
+from contracts.services import reminders as reminder_service, note_activity, reminder_dashboard
 from contracts.views.documents_views import _contract_for_request
 from ..models import Reminder, Note
 from ..services.company_scope import get_scoped_or_404
@@ -45,7 +44,7 @@ def add_reminder(request, note_id=None):
             if note:
                 reminder.note = note
             
-            reminder.save()
+            note_activity.save_reminder(reminder, request.user)
             
             messages.success(request, 'Reminder added successfully.')
             
@@ -107,19 +106,17 @@ class ReminderListView(ListView):
             queryset = queryset.exclude(reminder_completed=True)
 
         # Filter by due date. 'all' is the sentinel value that means "no due filter".
-        today = timezone.now().date()
-        seven_days_ago = today - timedelta(days=7)
+        today = timezone.localdate()
 
         if due_filter == 'overdue':
-            # Overdue: reminder_date <= today-7days
+            # Overdue: before today
             queryset = queryset.filter(
-                reminder_date__lte=seven_days_ago,
+                reminder_date__lt=today,
             ).exclude(reminder_completed=True)
         elif due_filter == 'due':
-            # Due: reminder_date <= today AND reminder_date > today-7days
+            # Due: today
             queryset = queryset.filter(
-                reminder_date__lte=today,
-                reminder_date__gt=seven_days_ago,
+                reminder_date=today,
             ).exclude(reminder_completed=True)
         elif due_filter == 'upcoming':
             # Future/Pending: reminder_date > today
@@ -132,7 +129,7 @@ class ReminderListView(ListView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         user = self.request.user
-        today = timezone.now().date()
+        today = timezone.localdate()
         seven_days_ago = today - timedelta(days=7)
         
         # Add filter parameters to context, applying the same default as get_queryset.
@@ -155,15 +152,14 @@ class ReminderListView(ListView):
         active_reminders = all_reminders.exclude(reminder_completed=True)
         context['pending_count'] = active_reminders.count()
         
-        # Overdue: reminder_date <= today-7days
+        # Overdue: before today
         context['overdue_count'] = active_reminders.filter(
-            reminder_date__lte=seven_days_ago
+            reminder_date__lt=today
         ).count()
         
-        # Due: reminder_date <= today AND reminder_date > today-7days
+        # Due: today
         context['due_count'] = active_reminders.filter(
-            reminder_date__lte=today,
-            reminder_date__gt=seven_days_ago
+            reminder_date=today
         ).count()
         
         # Future/Pending: reminder_date > today
@@ -177,137 +173,16 @@ class ReminderListView(ListView):
         
         # Process reminders to add is_overdue flag
         for reminder in context['reminders_page']:
-            reminder.is_overdue = reminder.reminder_date <= seven_days_ago
+            reminder.is_overdue = bool(reminder.reminder_date and reminder.reminder_date < today)
         
         return context
 
 
-def _pending_reminder_q():
-    return ~Q(reminder_completed=True)
-
-
-def _annotate_popup_reminder(reminder, today):
-    """Card chrome: footer-aligned overdue (before today) vs due today vs upcoming."""
-    done = bool(reminder.reminder_completed)
-    reminder.is_footer_overdue = (not done and reminder.reminder_date < today)
-    reminder.is_due_today = (not done and reminder.reminder_date == today)
-    reminder.is_upcoming_card = (not done and reminder.reminder_date > today)
-
-
 @conditional_login_required
 def reminders_popup(request):
-    """
-    Bare-chrome reminders window opened via window.open() from the footer pill.
-    Default: overdue + due today (non-completed), matching footer badge counts.
-    ?due=all&status=pending — all non-completed, due ASC, paginated (50).
-    """
-    user = request.user
-    today = timezone.now().date()
-    seven_days_ago = today - timedelta(days=7)
-
-    queryset = Reminder.objects.filter(
-        reminder_user=user
-    ).select_related(
-        'reminder_user', 'reminder_completed_user', 'note', 'note__content_type'
-    )
-
-    if getattr(request, 'active_company', None):
-        queryset = queryset.filter(company=request.active_company)
-
-    status_param = request.GET.get('status')
-    due_param = request.GET.get('due')
-    if due_param is None and status_param is None:
-        due_param = 'due_and_overdue'
-
-    status_filter = (status_param or '').strip()
-    due_filter = (due_param or '').strip()
-
-    paginate = False
-    view_mode = 'due_now'
-
-    if status_filter == 'completed':
-        queryset = queryset.filter(reminder_completed=True).order_by('-reminder_date', '-id')
-        view_mode = 'completed'
-    elif due_filter == 'due_and_overdue':
-        queryset = queryset.filter(
-            reminder_date__lte=today,
-        ).filter(_pending_reminder_q()).order_by('reminder_date', 'id')
-        view_mode = 'due_now'
-    elif due_filter == 'overdue':
-        queryset = queryset.filter(
-            reminder_date__lte=seven_days_ago,
-        ).filter(_pending_reminder_q()).order_by('reminder_date', 'id')
-        view_mode = 'due_now'
-    elif due_filter == 'due':
-        queryset = queryset.filter(
-            reminder_date__lte=today,
-            reminder_date__gt=seven_days_ago,
-        ).filter(_pending_reminder_q()).order_by('reminder_date', 'id')
-        view_mode = 'due_now'
-    elif due_filter == 'upcoming':
-        queryset = queryset.filter(reminder_date__gt=today).filter(_pending_reminder_q()).order_by(
-            'reminder_date', 'id'
-        )
-        view_mode = 'all_pending'
-    elif due_filter == 'all' or status_filter == 'pending':
-        queryset = queryset.filter(_pending_reminder_q()).order_by('reminder_date', 'id')
-        paginate = True
-        view_mode = 'all_pending'
-    else:
-        queryset = queryset.filter(
-            reminder_date__lte=today,
-        ).filter(_pending_reminder_q()).order_by('reminder_date', 'id')
-        due_filter = 'due_and_overdue'
-        view_mode = 'due_now'
-
-    all_reminders = Reminder.objects.filter(reminder_user=user)
-    if getattr(request, 'active_company', None):
-        all_reminders = all_reminders.filter(company=request.active_company)
-
-    active_reminders = all_reminders.filter(_pending_reminder_q())
-
-    footer_overdue_count = active_reminders.filter(reminder_date__lt=today).count()
-    footer_due_today_count = active_reminders.filter(reminder_date=today).count()
-
-    pagination_base_query = ''
-    page_obj = None
-    is_paginated = False
-
-    if paginate:
-        paginator = Paginator(queryset, 50)
-        page_number = request.GET.get('page') or 1
-        page_obj = paginator.get_page(page_number)
-        for reminder in page_obj.object_list:
-            _annotate_popup_reminder(reminder, today)
-        get_params = request.GET.copy()
-        get_params.pop('page', None)
-        pagination_base_query = get_params.urlencode()
-        reminders_iterable = page_obj
-        is_paginated = paginator.num_pages > 1
-    else:
-        reminders_list = list(queryset)
-        for reminder in reminders_list:
-            _annotate_popup_reminder(reminder, today)
-        reminders_iterable = reminders_list
-
-    context = {
-        'reminders': reminders_iterable,
-        'page_obj': page_obj,
-        'is_paginated': is_paginated,
-        'pagination_base_query': pagination_base_query,
-        'status_filter': status_filter,
-        'due_filter': due_filter,
-        'view_mode': view_mode,
-        'total_count': all_reminders.count(),
-        'completed_count': all_reminders.filter(reminder_completed=True).count(),
-        'pending_count': active_reminders.count(),
-        'footer_overdue_count': footer_overdue_count,
-        'footer_due_today_count': footer_due_today_count,
-        'today': today,
-        'seven_days_ago': seven_days_ago,
-    }
-
-    return render(request, 'contracts/reminders_popup.html', context)
+    if request.method == 'POST':
+        return reminder_dashboard.update(request)
+    return render(request, 'contracts/reminders_popup.html', reminder_dashboard.dashboard(request))
 
 
 @conditional_login_required
@@ -324,7 +199,7 @@ def reminders_popup_add(request):
             reminder.reminder_user = request.user
             if getattr(request, 'active_company', None):
                 reminder.company = request.active_company
-            reminder.save()
+            note_activity.save_reminder(reminder, request.user)
             messages.success(request, 'Reminder added successfully.')
         else:
             messages.error(request, 'Error saving reminder. Please check the form.')
@@ -348,7 +223,7 @@ def reminders_popup_edit(request, reminder_id):
     if request.method == 'POST':
         form = ReminderForm(request.POST, instance=reminder)
         if form.is_valid():
-            form.save()
+            note_activity.save_reminder(form.save(commit=False), request.user)
             if _request_is_ajax(request):
                 return JsonResponse({'success': True, 'reminder_id': reminder.id})
             messages.success(request, 'Reminder updated.')
@@ -361,8 +236,10 @@ def reminders_popup_edit(request, reminder_id):
 
 
 @conditional_login_required
+@require_POST
+@transaction.atomic
 def toggle_reminder_completion(request, reminder_id):
-    reminder = get_scoped_or_404(request, Reminder, id=reminder_id)
+    reminder = get_scoped_or_404(request, Reminder.objects.select_for_update(), id=reminder_id)
     
     # Check if the user has permission to update this reminder
     if reminder.reminder_user != request.user and not request.user.is_staff:
@@ -371,16 +248,7 @@ def toggle_reminder_completion(request, reminder_id):
     
     # Toggle the completion status
     reminder.reminder_completed = not reminder.reminder_completed
-    
-    # Update completion metadata if completing the reminder
-    if reminder.reminder_completed:
-        reminder.reminder_completed_date = timezone.now()
-        reminder.reminder_completed_user = request.user
-    else:
-        reminder.reminder_completed_date = None
-        reminder.reminder_completed_user = None
-    
-    reminder.save()
+    note_activity.save_reminder(reminder, request.user)
     
     messages.success(request, f'Reminder marked as {"completed" if reminder.reminder_completed else "pending"}.')
 
@@ -395,8 +263,10 @@ def toggle_reminder_completion(request, reminder_id):
 
 
 @conditional_login_required
+@require_POST
+@transaction.atomic
 def mark_reminder_complete(request, reminder_id):
-    reminder = get_scoped_or_404(request, Reminder, id=reminder_id)
+    reminder = get_scoped_or_404(request, Reminder.objects.select_for_update(), id=reminder_id)
     
     # Check if the user has permission to update this reminder
     if reminder.reminder_user != request.user and not request.user.is_staff:
@@ -405,10 +275,7 @@ def mark_reminder_complete(request, reminder_id):
     
     # Mark as completed
     reminder.reminder_completed = True
-    reminder.reminder_completed_date = timezone.now()
-    reminder.reminder_completed_user = request.user
-    
-    reminder.save()
+    note_activity.save_reminder(reminder, request.user)
     
     messages.success(request, 'Reminder marked as completed.')
 
@@ -434,7 +301,7 @@ def edit_reminder(request, reminder_id):
     if request.method == 'POST':
         form = ReminderForm(request.POST, instance=reminder)
         if form.is_valid():
-            form.save()
+            note_activity.save_reminder(form.save(commit=False), request.user)
             messages.success(request, 'Reminder updated successfully.')
             
             # Determine the redirect URL
@@ -457,8 +324,10 @@ def edit_reminder(request, reminder_id):
 
 
 @conditional_login_required
+@require_POST
+@transaction.atomic
 def delete_reminder(request, reminder_id):
-    reminder = get_scoped_or_404(request, Reminder, id=reminder_id)
+    reminder = get_scoped_or_404(request, Reminder.objects.select_for_update(), id=reminder_id)
     
     # Check if the user has permission to delete this reminder
     if reminder.reminder_user != request.user and not request.user.is_staff:
@@ -467,7 +336,7 @@ def delete_reminder(request, reminder_id):
             return JsonResponse({'success': False}, status=403)
         return HttpResponseRedirect(request.META.get('HTTP_REFERER', '/'))
 
-    reminder.delete()
+    note_activity.delete_reminder(reminder, request.user)
     messages.success(request, 'Reminder deleted successfully.')
 
     if _request_is_ajax(request):
@@ -484,7 +353,7 @@ def reminder_counts_api(request):
     Used by JS to patch the footer pill badge after AJAX reminder actions
     without a full page reload.
     """
-    today = timezone.now().date()
+    today = timezone.localdate()
     qs = Reminder.objects.filter(
         reminder_user=request.user,
     ).exclude(reminder_completed=True)
@@ -661,11 +530,9 @@ def reminder_target_list_api(request, contract_id):
 
 @conditional_login_required
 @require_POST
+@transaction.atomic
 def reminder_extend_api(request, pk):
-    qs = Reminder.objects.select_related('note', 'note__content_type', 'company')
-    if getattr(request, 'active_company', None):
-        qs = qs.filter(company=request.active_company)
-    reminder = get_object_or_404(qs, pk=pk)
+    reminder = get_scoped_or_404(request, Reminder.objects.select_for_update(), pk=pk)
 
     if not _reminder_owner_or_staff(request, reminder):
         return JsonResponse({'ok': False, 'error': 'Permission denied.'}, status=403)
@@ -696,6 +563,7 @@ def reminder_extend_api(request, pk):
     try:
         reminder_service.extend_reminder(
             reminder,
+            actor=request.user,
             days=days,
             new_date=new_date,
             today=today,

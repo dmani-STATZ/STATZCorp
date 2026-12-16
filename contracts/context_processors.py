@@ -24,7 +24,7 @@ def reminders_processor(request):
     if request.user.is_authenticated:
         try:
             now = timezone.now()
-            today = now.date()
+            today = timezone.localdate()
             seven_days_ago = today - timedelta(days=7)
 
             # User preference: how many days ahead to show in sidebar (0–7)
@@ -39,43 +39,15 @@ def reminders_processor(request):
             # Get all non-completed reminders for this user
             all_reminders = Reminder.objects.filter(
                 reminder_user=request.user,
-                reminder_completed=False
-            )
+            ).exclude(reminder_completed=True)
             # Scope by company when active company is set (reminders do not cross companies)
             if getattr(request, 'active_company', None):
                 all_reminders = all_reminders.filter(company=request.active_company)
 
-            # Categorize reminders based on exact requirements:
-            # - Pending: reminder_date > today (not visible)
-            # - Due: reminder_date <= today AND reminder_date > today-7days (visible)
-            # - Overdue: reminder_date <= today-7days (visible)
-            
-            # Pending reminders - future dates (not shown in sidebar)
-            pending_count = all_reminders.filter(
-                reminder_date__gt=today
-            ).count()
-            
-            # Due reminders - today and within past 7 days (visible in sidebar)
-            due_count = all_reminders.filter(
-                reminder_date__lte=today,
-                reminder_date__gt=seven_days_ago
-            ).count()
-            
-            # Overdue reminders - more than 7 days old (visible in sidebar)
-            overdue_count = all_reminders.filter(
-                reminder_date__lte=seven_days_ago
-            ).count()
+            pending_count = all_reminders.filter(reminder_date__gt=today).count()
+            due_count = footer_due_today_count = all_reminders.filter(reminder_date=today).count()
+            overdue_count = footer_overdue_count = all_reminders.filter(reminder_date__lt=today).count()
 
-            # Footer pill: strictly overdue (any date before today, no 7-day cap)
-            footer_overdue_count = all_reminders.filter(
-                reminder_date__lt=today
-            ).count()
-
-            # Footer pill: due exactly today
-            footer_due_today_count = all_reminders.filter(
-                reminder_date=today
-            ).count()
-            
             # For sidebar display: due, overdue, and (optionally) upcoming reminders
             # upcoming_days=0: only today and past; 1-7: include up to N days ahead
             sidebar_reminders = all_reminders.filter(
@@ -84,7 +56,7 @@ def reminders_processor(request):
 
             # Add flags and aliases for each reminder
             for reminder in sidebar_reminders:
-                reminder.is_overdue = reminder.reminder_date <= seven_days_ago
+                reminder.is_overdue = reminder.reminder_date < today
                 reminder.is_upcoming = reminder.reminder_date > today
                 reminder.title = reminder.reminder_title
                 reminder.description = reminder.reminder_text

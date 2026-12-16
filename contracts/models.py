@@ -1695,6 +1695,19 @@ class Address(models.Model):
         # Join non-empty parts with spaces
         return ' '.join(part for part in address_parts if part)
 
+class NoteActivity(models.Model):
+    """Action history follows its note through CLIN moves and deletion."""
+    note = models.ForeignKey(Note, on_delete=models.CASCADE, related_name='activities')
+    actor = models.ForeignKey(User, null=True, on_delete=models.SET_NULL, related_name='+')
+    occurred_at = models.DateTimeField(default=timezone.now)
+    kind = models.CharField(max_length=24)
+    detail = models.CharField(max_length=640, blank=True)
+    reminder_id = models.PositiveIntegerField(null=True)
+
+    class Meta:
+        indexes = [models.Index(fields=['note', 'occurred_at'], name='note_activity_time')]
+
+
 class Reminder(models.Model):
     reminder_title = models.CharField(max_length=50, null=True, blank=True)
     reminder_text = models.TextField(null=True, blank=True)

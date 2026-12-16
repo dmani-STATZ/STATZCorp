@@ -20,6 +20,7 @@ from ..services.company_scope import (
     scoped,
 )
 from ..forms import NoteForm
+from ..services import note_activity
 
 User = get_user_model()
 
@@ -136,10 +137,11 @@ def add_note(request, content_type_id, object_id):
             with transaction.atomic():
                 note.save()
                 if values:
-                    Reminder.objects.create(
+                    reminder = Reminder.objects.create(
                         note=note, company=note.company or getattr(request, 'active_company', None),
                         reminder_completed=False, **values,
                     )
+                    note_activity.created(reminder, request.user)
 
             # Determine the redirect URL based on the content object type
             if content_type.model == 'contract':
@@ -280,6 +282,7 @@ def note_update(request, pk):
         return HttpResponseRedirect(request.META.get('HTTP_REFERER', '/'))
 
     if request.method == 'POST':
+        prior_text, prior_owner = note.note, note.assigned_to
         form = NoteForm(request.POST, instance=note)
         if form.is_valid():
             updated = form.save(commit=False)
@@ -307,18 +310,20 @@ def note_update(request, pk):
                             'error': 'Check the linked reminders and reopen the note before saving.',
                         }, status=409)
                     if action == 'delete':
-                        linked[0].delete()
+                        note_activity.delete_reminder(linked[0], request.user)
                     else:
                         reminder = linked[0] if linked else Reminder(note=note, company=note.company)
                         for field, value in values.items():
                             setattr(reminder, field, value)
-                        done = request.POST.get('reminder_completed') == 'on'
-                        if done != bool(reminder.reminder_completed):
-                            reminder.reminder_completed_date = timezone.localdate() if done else None
-                            reminder.reminder_completed_user = request.user if done else None
-                        reminder.reminder_completed = done
-                        reminder.save()
+                        reminder.reminder_completed = request.POST.get('reminder_completed') == 'on'
+                        note_activity.save_reminder(reminder, request.user)
+                updated.modified_by = request.user
                 updated.save()
+                if prior_text != updated.note:
+                    note_activity.record(updated, request.user, 'edited')
+                if prior_owner != updated.assigned_to:
+                    note_activity.record(updated, request.user, 'assigned',
+                                         f'{prior_owner or "Unassigned"} → {updated.assigned_to or "Unassigned"}')
 
             # AJAX response
             if request.headers.get('x-requested-with') == 'XMLHttpRequest':
@@ -402,6 +407,10 @@ def notes_popup(request, contract_id):
     )
 
     clins = Clin.objects.filter(contract=contract).order_by('item_number', 'id')
+
+    if request.GET.get('tab') == 'activity':
+        from ..services.contract_activity import timeline
+        return render(request, 'contracts/contract_activity.html', timeline(request, contract, clins))
 
     return render(request, 'contracts/notes_popup.html', {
         'contract': contract,

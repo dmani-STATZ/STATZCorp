@@ -18,6 +18,8 @@ from ..models import Clin, ClinAcknowledgment, ClinShipment, Contract, Note, Rem
 from .mixins import ActiveCompanyQuerysetMixin
 from ..forms import ClinForm, ClinAcknowledgmentForm
 from .note_views import annotate_notes_for_current_user
+from ..services import note_activity
+from ..services.company_scope import SCOPE_EXCEPTIONS, get_scoped_or_404
 
 
 @method_decorator(conditional_login_required, name='dispatch')
@@ -288,11 +290,7 @@ def get_clin_notes(request, clin_id):
 @require_http_methods(["POST"])
 def toggle_clin_acknowledgment(request, clin_id):
     try:
-        clin = get_object_or_404(
-            Clin.objects.select_related('contract'),
-            id=clin_id,
-            company=request.active_company,
-        )
+        clin = get_scoped_or_404(request, Clin.objects.select_related('contract'), pk=clin_id)
         data = json.loads(request.body)
         field = data.get('field')
         initial_state = data.get('initial_state', False)
@@ -375,7 +373,8 @@ def toggle_clin_acknowledgment(request, clin_id):
                         reminder_datetime = datetime.combine(reminder_date, time(9, 0))
                         aware_reminder_datetime = timezone.make_aware(reminder_datetime)
 
-                        Reminder.objects.create(
+                        reminder = Reminder(
+                            company=note.company,
                             reminder_title=reminder_title,
                             reminder_text=(
                                 f"Follow up on {clin.contract.contract_number} "
@@ -387,9 +386,12 @@ def toggle_clin_acknowledgment(request, clin_id):
                             note=note,
                         )
 
+                        note_activity.save_reminder(reminder, request.user)
                         response_data['reminder_created'] = True
                         response_data['reminder_title'] = reminder_title
                         response_data['reminder_date'] = aware_reminder_datetime.strftime('%m/%d/%Y')
+                    except SCOPE_EXCEPTIONS:
+                        raise
                     except Exception as e:
                         logger.warning(
                             "Failed to create check-in reminder for CLIN %s: %s",
@@ -406,6 +408,8 @@ def toggle_clin_acknowledgment(request, clin_id):
         
         return JsonResponse(response_data)
         
+    except SCOPE_EXCEPTIONS:
+        raise
     except Exception as e:
         import traceback
         print(traceback.format_exc())

@@ -364,7 +364,7 @@ document.addEventListener('DOMContentLoaded', function () {
 <script>
 function openRemindersPopup() {
     const url = "{% url 'contracts:reminders_popup' %}";
-    const width = 560;
+    const width = Math.min(1140, screen.availWidth);
     const height = 750;
     const left = Math.round((screen.width - width) / 2);
     const top = Math.round((screen.height - height) / 2);

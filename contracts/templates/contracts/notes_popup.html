@@ -62,6 +62,7 @@
                     data-tab-url="{% url 'contracts:notes_popup_tab_contract' contract.pk 'contract' %}">
                 Contract
             </button>
+            <a href="?tab=activity" class="app-tab-btn notes-activity-link">Activity timeline</a>
             {% for clin in clins %}
             <button type="button"
                     role="tab"
