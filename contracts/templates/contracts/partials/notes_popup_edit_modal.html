@@ -1,64 +1,56 @@
-<div class="modal fade" id="noteModal" tabindex="-1" aria-labelledby="noteModalTitle" aria-hidden="true">
-    <div class="modal-dialog modal-lg modal-dialog-scrollable">
-        <div class="modal-content">
-            <div class="modal-header">
-                <h5 class="modal-title" id="noteModalTitle">Edit Note</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+<section id="noteModal" class="notes-editor" aria-labelledby="noteModalTitle">
+    <header>
+        <div id="note-target"></div>
+        <h2 id="noteModalTitle">New note</h2>
+        <div class="small text-muted" id="noteModalMeta"></div>
+    </header>
+    <form id="noteModalForm">
+        <fieldset id="note-fields">
+            <div id="notePopupAdditionWrap" class="d-none">
+                <label for="notePopupAdditionArea">Add to note</label>
+                <textarea id="notePopupAdditionArea" class="form-control" rows="3" placeholder="Add a dated update" autocomplete="off"></textarea>
             </div>
-            <div class="modal-body">
-                <form id="noteModalForm" novalidate>
-                    <div id="notePopupAdditionWrap" class="mb-3 d-none">
-                        <label for="notePopupAdditionArea" class="form-label" id="notePopupAdditionLabel">Add to Note</label>
-                        <textarea id="notePopupAdditionArea" class="form-control" rows="3" placeholder="Type your addition here..." autocomplete="off"></textarea>
-                    </div>
-                    <div class="mb-3">
-                        <label for="noteTextArea" class="form-label" id="noteTextAreaLabel">Note</label>
-                        <textarea id="noteTextArea" class="form-control" rows="5" required></textarea>
-                    </div>
-                    <div class="mb-3">
-                        <label for="notePopupAssignedTo" class="form-label">Assigned To</label>
-                        <select id="notePopupAssignedTo" class="form-select form-select-sm"></select>
-                    </div>
-                    <p class="small text-muted mb-3" id="noteModalMeta">Added by —</p>
-
-                    <div id="reminderSectionWrap" class="border rounded-3 p-3">
-                        <div class="form-check mb-3">
-                            <input class="form-check-input" type="checkbox" id="reminderCheckbox">
-                            <label class="form-check-label" for="reminderCheckbox">
-                                This note has a reminder
-                            </label>
-                        </div>
-                        <div id="reminderFields" class="d-none">
-                            <div class="mb-3">
-                                <label for="notePopupReminderUser" class="form-label">Reminder For</label>
-                                <select id="notePopupReminderUser" class="form-select form-select-sm"></select>
-                            </div>
-                            <div class="mb-3">
-                                <label for="reminderTitle" class="form-label">Reminder title</label>
-                                <input type="text" class="form-control" id="reminderTitle">
-                            </div>
-                            <div class="mb-3">
-                                <label for="reminderDate" class="form-label">Reminder date</label>
-                                <input type="date" class="form-control" id="reminderDate">
-                            </div>
-                            <div class="mb-3">
-                                <label for="reminderText" class="form-label">Reminder details</label>
-                                <textarea class="form-control" id="reminderText" rows="3"></textarea>
-                            </div>
-                            <div class="form-check" id="reminderCompletedWrap">
-                                <input class="form-check-input" type="checkbox" id="reminderCompleted">
-                                <label class="form-check-label" for="reminderCompleted">
-                                    Reminder completed
-                                </label>
-                            </div>
-                        </div>
-                    </div>
-                </form>
+            <div>
+                <div class="d-flex align-items-baseline justify-content-between gap-2">
+                    <label for="noteTextArea" id="noteTextAreaLabel">Note</label>
+                    <button type="button" id="view-full-note" class="btn btn-link btn-sm p-0 d-none"
+                            aria-haspopup="dialog" aria-controls="noteFullViewModal">View full note</button>
+                </div>
+                <textarea id="noteTextArea" class="form-control" rows="5" placeholder="What happened? What comes next?" required></textarea>
             </div>
-            <div class="modal-footer">
-                <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
-                <button type="button" class="btn btn-primary" id="noteModalSaveBtn">Save Changes</button>
+            <div>
+                <label for="notePopupAssignedTo">Note assigned to</label>
+                <select id="notePopupAssignedTo" class="form-select"></select>
             </div>
-        </div>
-    </div>
-</div>
+            <div id="reminderSectionWrap">
+                <label class="notes-check" for="reminderCheckbox">
+                    <input class="form-check-input" type="checkbox" id="reminderCheckbox" aria-controls="reminderFields">
+                    Include a reminder
+                </label>
+                <div id="reminderFields" class="d-none">
+                    <div class="notes-action">
+                        <label for="reminderTitle">Reminder title</label>
+                        <input type="text" class="form-control" id="reminderTitle" maxlength="50">
+                    </div>
+                    <div>
+                        <label for="notePopupReminderUser">Remind</label>
+                        <select id="notePopupReminderUser" class="form-select"></select>
+                    </div>
+                    <div>
+                        <label for="reminderDate">Due date</label>
+                        <input type="date" class="form-control" id="reminderDate">
+                    </div>
+                    <label class="notes-check" id="reminderCompletedWrap" for="reminderCompleted">
+                        <input class="form-check-input" type="checkbox" id="reminderCompleted">
+                        Reminder completed
+                    </label>
+                </div>
+            </div>
+        </fieldset>
+    </form>
+    <footer>
+        <span id="note-status" role="status" class="small"></span>
+        <button type="button" class="btn btn-outline-secondary" id="note-cancel">Cancel</button>
+        <button type="submit" form="noteModalForm" class="btn btn-primary" id="noteModalSaveBtn">Save note</button>
+    </footer>
+</section>

@@ -7,7 +7,11 @@
                     <div class="note-card-body js-note-expand"
                          role="button"
                          tabindex="0"
-                         aria-label="View full note"
+                         {% if request.user == note.created_by or request.user == note.assigned_to or note.current_user_has_reminder %}
+                         aria-label="Edit note from {{ note.created_by }}" aria-controls="noteModal"
+                         {% else %}
+                         aria-label="View full note from {{ note.created_by }}" aria-haspopup="dialog"
+                         {% endif %}
                          data-note-id="{{ note.id }}"
                          data-note-type="{{ note_type|lower }}"
                          data-note-text="{{ note.note|escape }}"
@@ -123,17 +127,6 @@
 
         var toggleUrlTemplate = "{% url 'contracts:toggle_reminder' 888888888 %}";
 
-        function noteTextToHtml(text) {
-            if (!text) return '';
-            return String(text)
-                .replace(/&amp;/g, '&')
-                .replace(/&lt;/g, '<')
-                .replace(/&gt;/g, '>')
-                .replace(/&quot;/g, '"')
-                .replace(/&#x27;/g, "'")
-                .replace(/\n/g, '<br>');
-        }
-
         function escapeHtmlAttrDecoded(s) {
             if (!s) return '';
             return String(s)
@@ -179,13 +172,13 @@
                 var rHtml = '';
                 if (reminderTitle) rHtml += '<p class="mb-2 fw-semibold">' + escapeHtmlAttrDecoded(reminderTitle) + '</p>';
                 if (reminderDate) rHtml += '<p class="small text-muted mb-2">' + escapeHtmlAttrDecoded(reminderDate) + '</p>';
-                rHtml += '<div class="note-fullview-text">' + noteTextToHtml(reminderText) + '</div>';
+                rHtml += '<div class="note-fullview-text">' + escapeHtmlAttrDecoded(reminderText) + '</div>';
                 document.getElementById('noteFullViewText').innerHTML = rHtml;
                 document.getElementById('noteFullViewMeta').textContent = '';
             } else {
                 if (titleEl) titleEl.textContent = 'Note';
                 setTypePill(noteType, true);
-                document.getElementById('noteFullViewText').innerHTML = noteTextToHtml(noteText);
+                document.getElementById('noteFullViewText').textContent = noteText;
                 document.getElementById('noteFullViewMeta').textContent =
                     'Added by ' + createdBy + ' on ' + createdOn;
             }
@@ -258,6 +251,9 @@
                             }
                         }
                         pill.dataset.reminderCompleted = data.reminder_completed ? '1' : '0';
+                        var card = pill.closest('article').querySelector('.js-note-expand');
+                        card.dataset.reminderCompleted = pill.dataset.reminderCompleted;
+                        document.dispatchEvent(new CustomEvent('note-reminder-toggled', { detail: data }));
                     }
                 }
 
@@ -266,15 +262,26 @@
                 }
             })
             .catch(function () {
-                window.location.reload();
+                alert('Could not update the reminder. Your note draft is still open.');
             });
+        });
+
+        document.getElementById('view-full-note').addEventListener('click', function () {
+            var selected = document.querySelector('#tab-content-panel .is-editing .js-note-expand');
+            if (!selected) return;
+            var trigger = this;
+            document.getElementById('noteFullViewModal').addEventListener('hidden.bs.modal', function () {
+                trigger.focus();
+            }, { once: true });
+            openNoteFullView(selected);
         });
 
         document.addEventListener('click', function (e) {
             var el = e.target.closest('.js-note-expand');
             if (!el) return;
-            if (e.target.closest('button')) return;
-            openNoteFullView(el);
+            var edit = el.closest('article').querySelector('.js-popup-edit-note');
+            if (edit) edit.click();
+            else openNoteFullView(el);
         });
 
         document.addEventListener('click', function (e) {
@@ -302,7 +309,7 @@
             var el = e.target.closest('.js-note-expand');
             if (!el) return;
             e.preventDefault();
-            openNoteFullView(el);
+            el.click();
         });
 
         document.addEventListener('DOMContentLoaded', function () {

@@ -6,6 +6,7 @@ from django.contrib.auth import get_user_model
 from django.urls import reverse
 from django.http import JsonResponse, HttpResponseRedirect
 from django.contrib.contenttypes.models import ContentType
+from django.db import transaction
 from django.db.models import Prefetch
 from django.template.loader import render_to_string
 from django.utils import timezone
@@ -34,15 +35,24 @@ def _note_assigned_to_from_post(request):
         return None
 
 
-def _reminder_user_from_post(request):
-    """Resolve Reminder.reminder_user from POST; invalid or inactive → request.user."""
-    reminder_user_id = request.POST.get('reminder_user')
-    if not reminder_user_id:
-        return request.user
+def _note_reminder_values(request):
+    title = request.POST.get('reminder_title', '').strip()
+    due = _reminder_date_from_post(request.POST.get('reminder_date', ''))
+    if not title or len(title) > Reminder._meta.get_field('reminder_title').max_length:
+        raise ValueError('Enter a reminder title of up to 50 characters.')
+    if not due:
+        raise ValueError('Enter a valid reminder date.')
+    user_id = request.POST.get('reminder_user') or request.user.pk
     try:
-        return User.objects.get(pk=int(reminder_user_id), is_active=True)
-    except (User.DoesNotExist, ValueError, TypeError):
-        return request.user
+        owner = User.objects.get(pk=int(user_id), is_active=True)
+    except (User.DoesNotExist, ValueError, TypeError, OverflowError):
+        raise ValueError('Choose an active reminder owner.') from None
+    return {
+        'reminder_title': title,
+        'reminder_date': due,
+        'reminder_user': owner,
+        'reminder_text': request.POST.get('reminder_text', '').strip(),
+    }
 
 
 def _reminder_date_from_post(reminder_date_str):
@@ -119,35 +129,18 @@ def add_note(request, content_type_id, object_id):
             note.assigned_to = _note_assigned_to_from_post(request)
             if request.POST.get('note_tag') == 'finance':
                 note.note_tag = 'finance'
-            note.save()
+            try:
+                values = _note_reminder_values(request) if request.POST.get('create_reminder') == 'on' else None
+            except ValueError as exc:
+                return JsonResponse({'success': False, 'error': str(exc)}, status=400)
+            with transaction.atomic():
+                note.save()
+                if values:
+                    Reminder.objects.create(
+                        note=note, company=note.company or getattr(request, 'active_company', None),
+                        reminder_completed=False, **values,
+                    )
 
-            # Optional reminder creation when checkbox is set.
-            create_reminder = request.POST.get('create_reminder') == 'on'
-            if create_reminder:
-                reminder_title = request.POST.get('reminder_title', '').strip()
-                reminder_text = request.POST.get('reminder_text', '').strip()
-                reminder_date_str = request.POST.get('reminder_date', '').strip()
-
-                if reminder_title and reminder_date_str:
-                    reminder_date = _reminder_date_from_post(reminder_date_str)
-                    if reminder_date:
-                        reminder_user = _reminder_user_from_post(request)
-                        try:
-                            Reminder.objects.create(
-                                reminder_title=reminder_title,
-                                reminder_text=reminder_text,
-                                reminder_date=reminder_date,
-                                reminder_user=reminder_user,
-                                reminder_completed=False,
-                                note=note,
-                                company=getattr(request, 'active_company', None),
-                            )
-                        except (ValueError, TypeError) as e:
-                            import logging
-                            logging.getLogger(__name__).warning(
-                                "Failed to create reminder for note %s: %s", note.id, e
-                            )
-            
             # Determine the redirect URL based on the content object type
             if content_type.model == 'contract':
                 redirect_url = reverse('contracts:contract_management', kwargs={'pk': object_id})
@@ -270,7 +263,9 @@ def note_update(request, pk):
     note = get_scoped_or_404(request, Note.objects.select_related('created_by', 'assigned_to'), id=pk)
 
     # Permission: creator, assignee, or reminder_user on an attached reminder (no staff bypass)
-    is_reminder_user = note.note_reminders.filter(reminder_user=request.user).exists()
+    is_reminder_user = scoped(note.note_reminders.all(), request.active_company).filter(
+        reminder_user=request.user,
+    ).exists()
     if (
         note.created_by != request.user
         and note.assigned_to != request.user
@@ -289,46 +284,41 @@ def note_update(request, pk):
         if form.is_valid():
             updated = form.save(commit=False)
             updated.assigned_to = _note_assigned_to_from_post(request)
-            updated.save()
+            action = request.POST.get('reminder_action', 'none')
+            if action not in ('create', 'update', 'delete', 'none'):
+                return JsonResponse({'success': False, 'error': 'Invalid reminder action.'}, status=400)
+            try:
+                values = _note_reminder_values(request) if action in ('create', 'update') else None
+            except ValueError as exc:
+                return JsonResponse({'success': False, 'error': str(exc)}, status=400)
 
-            # Reminder handling
-            # Business rule: one reminder per note (enforced at UI layer).
-            # The DB allows multiple Reminders per Note via FK with related_name='note_reminders'.
-            reminder_action = request.POST.get('reminder_action', 'none')
-            # reminder_action values: 'none' (no change), 'create', 'update', 'delete'
-            existing_reminder = note.note_reminders.order_by('id').first()
-
-            if reminder_action == 'delete' and existing_reminder:
-                existing_reminder.delete()
-
-            elif reminder_action in ('create', 'update'):
-                reminder_title = request.POST.get('reminder_title', '').strip()
-                reminder_text = request.POST.get('reminder_text', '').strip()
-                reminder_date_str = request.POST.get('reminder_date', '').strip()
-
-                if reminder_title and reminder_date_str:
-                    reminder_date = _reminder_date_from_post(reminder_date_str)
-                    if reminder_date:
-                        reminder_completed = request.POST.get('reminder_completed') == 'on'
-                        reminder_user = _reminder_user_from_post(request)
-
-                        if existing_reminder:
-                            existing_reminder.reminder_title = reminder_title
-                            existing_reminder.reminder_text = reminder_text
-                            existing_reminder.reminder_date = reminder_date
-                            existing_reminder.reminder_completed = reminder_completed
-                            existing_reminder.reminder_user = reminder_user
-                            existing_reminder.save()
-                        else:
-                            Reminder.objects.create(
-                                reminder_title=reminder_title,
-                                reminder_text=reminder_text,
-                                reminder_date=reminder_date,
-                                reminder_user=reminder_user,
-                                reminder_completed=reminder_completed,
-                                note=note,
-                                company=getattr(request, 'active_company', None),
-                            )
+            with transaction.atomic():
+                if action != 'none':
+                    # Serialize edits to a note even when it has no reminder yet.
+                    get_scoped_or_404(request, Note.objects.select_for_update(), pk=note.pk)
+                    linked = list(scoped(note.note_reminders.all(), request.active_company)
+                                  .select_for_update().order_by('id')[:2])
+                    expected_id = request.POST.get('reminder_id')
+                    expected_count = 0 if action == 'create' else 1
+                    if (len(linked) != expected_count
+                            or (expected_id and (not linked or str(linked[0].pk) != expected_id))):
+                        return JsonResponse({
+                            'success': False,
+                            'error': 'Check the linked reminders and reopen the note before saving.',
+                        }, status=409)
+                    if action == 'delete':
+                        linked[0].delete()
+                    else:
+                        reminder = linked[0] if linked else Reminder(note=note, company=note.company)
+                        for field, value in values.items():
+                            setattr(reminder, field, value)
+                        done = request.POST.get('reminder_completed') == 'on'
+                        if done != bool(reminder.reminder_completed):
+                            reminder.reminder_completed_date = timezone.localdate() if done else None
+                            reminder.reminder_completed_user = request.user if done else None
+                        reminder.reminder_completed = done
+                        reminder.save()
+                updated.save()
 
             # AJAX response
             if request.headers.get('x-requested-with') == 'XMLHttpRequest':
@@ -358,7 +348,7 @@ def note_detail_json(request, pk):
     """
     note = get_scoped_or_404(request, Note.objects.select_related('created_by', 'assigned_to'), id=pk)
 
-    reminder = note.note_reminders.order_by('id').first()
+    reminder = scoped(note.note_reminders.all(), request.active_company).order_by('id').first()
     reminder_data = None
     if reminder:
         reminder_data = {
@@ -370,7 +360,9 @@ def note_detail_json(request, pk):
             'reminder_user_id': reminder.reminder_user_id,
         }
 
-    is_reminder_user = note.note_reminders.filter(reminder_user=request.user).exists()
+    is_reminder_user = scoped(note.note_reminders.all(), request.active_company).filter(
+        reminder_user=request.user,
+    ).exists()
     can_edit = (
         note.created_by == request.user
         or note.assigned_to == request.user
@@ -405,10 +397,8 @@ def notes_popup(request, contract_id):
     Renders the standalone Notes pop-out window shell for a given contract.
     Chrome-free; extends notes_popup_base.html.
     """
-    contract = get_object_or_404(
-        Contract.objects.filter(company=request.active_company)
-                        .select_related('idiq_contract', 'status'),
-        id=contract_id
+    contract = get_scoped_or_404(
+        request, Contract.objects.select_related('idiq_contract', 'status'), pk=contract_id,
     )
 
     clins = Clin.objects.filter(contract=contract).order_by('item_number', 'id')
@@ -431,10 +421,7 @@ def notes_popup_tab(request, contract_id, tab_type, clin_id=None):
     if tab_type not in ('contract', 'clin', 'finance'):
         return JsonResponse({'success': False, 'error': 'Invalid tab_type'}, status=400)
 
-    contract = get_object_or_404(
-        Contract.objects.filter(company=request.active_company),
-        id=contract_id
-    )
+    contract = get_scoped_or_404(request, Contract, pk=contract_id)
 
     if tab_type == 'contract':
         content_type = ContentType.objects.get_for_model(Contract)
@@ -455,7 +442,7 @@ def notes_popup_tab(request, contract_id, tab_type, clin_id=None):
     else:
         if not clin_id:
             return JsonResponse({'success': False, 'error': 'clin_id required'}, status=400)
-        clin = get_object_or_404(Clin, id=clin_id, contract=contract)
+        clin = get_scoped_or_404(request, Clin, pk=clin_id, contract=contract)
         content_type = ContentType.objects.get_for_model(Clin)
         object_id = clin.id
         content_object = clin
@@ -464,11 +451,11 @@ def notes_popup_tab(request, contract_id, tab_type, clin_id=None):
 
     user_reminder_prefetch = Prefetch(
         'note_reminders',
-        Reminder.objects.filter(reminder_user=request.user),
+        scoped(Reminder, request.active_company).filter(reminder_user=request.user).order_by('id'),
         to_attr='_prefetched_user_note_reminders',
     )
     notes = list(
-        notes_qs.select_related('created_by', 'assigned_to')
+        scoped(notes_qs, request.active_company).select_related('created_by', 'assigned_to')
         .prefetch_related(user_reminder_prefetch)
         .order_by('-created_on')
     )
