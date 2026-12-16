@@ -367,9 +367,12 @@ class IdleCapAndViewsTestCase(TestCase):
             reverse("arcade:gallery", kwargs={"game_key": "nonogram"})
         )
         self.assertEqual(res.status_code, 200)
-        # No piece names from pack in locked-only gallery for new user
+        # No piece names from pack in locked-only gallery for new user.
+        # Strip the random 64-char CSRF token first: short names like "Key"
+        # occasionally appear inside it by chance and flake this test.
+        html = res.content.decode().replace(str(res.context["csrf_token"]), "")
         for piece in ART_PACK:
-            self.assertNotContains(res, piece["name"])
+            self.assertNotIn(piece["name"], html)
 
     def test_gallery_unlocks_solved_only(self):
         today = get_arcade_today()
