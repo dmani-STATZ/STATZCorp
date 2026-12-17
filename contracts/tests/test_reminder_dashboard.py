@@ -59,6 +59,14 @@ class DashboardTests(TestCase):
         self.assertNotContains(self.client.get(self.url, {'view': 'today'}), 'Call Arrow')
         self.assertEqual(self.client.get(reverse('contracts:reminder_counts_api')).json()['total'], 2)
 
+    def test_contract_number_links_to_contract(self):
+        response = self.client.get(self.url)
+        contract_url = reverse('contracts:contract_management', args=[self.contract.pk])
+        link = f'<a href="{contract_url}" target="_blank" rel="noopener" data-open-main'
+        # Once in the list row and once in the detail heading, each followed by the CLIN suffix.
+        self.assertContains(response, link + f' title="Open contract SC-4821">SC-4821</a> · CLIN 0002')
+        self.assertContains(response, link + '>SC-4821</a> · CLIN 0002')
+
     def test_lifecycle_and_timeline(self):
         for action, extra in [('extend', {'days': 3}), ('complete', {}), ('reopen', {}),
                               ('reassign', {'owner': self.peer.pk})]:

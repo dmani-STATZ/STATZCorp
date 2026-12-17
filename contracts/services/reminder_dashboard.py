@@ -91,15 +91,17 @@ def dashboard(request):
             contract_map.get(note.object_id) if note and note.content_type_id == contract_ct else None
         )
         r.target = 'Linked note' if note else 'Standalone'
+        r.target_suffix = ''
         if contract:
-            r.target = contract.contract_number
+            r.contract_number = contract.contract_number
             r.contract_url = reverse('contracts:contract_management', args=[contract.pk])
             r.history_url = reverse('contracts:notes_popup', args=[contract.pk]) + '?tab=activity'
             if clin:
-                r.target += f' · CLIN {clin.item_number}'
+                r.target_suffix = f' · CLIN {clin.item_number}'
                 r.clin_url = reverse('contracts:clin_detail', args=[clin.pk])
             elif note.note_tag == 'finance':
-                r.target += ' · Finance'
+                r.target_suffix = ' · Finance'
+            r.target = r.contract_number + r.target_suffix
         r.late_days = (today - r.reminder_date).days if r.reminder_date and not r.reminder_completed else 0
     return dict(rows=rows, page=page, tabs=tabs, current=key, query=query, source=source,
                 page_query=urlencode(dict(view=key, q=query, source=source)),

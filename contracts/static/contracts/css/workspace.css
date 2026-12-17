@@ -64,6 +64,9 @@
     width: 100%; border: 0; border-radius: 0; border-bottom: 1px solid var(--line);
     text-align: left; padding: 1.15rem 1.35rem; outline-offset: -3px;
 }
+.work-app .work-row { background: white; cursor: pointer; }
+.work-app .work-row:hover { background: #e6f1f4; }
+.work-row small a { font-weight: 600; }
 .work-row[aria-pressed=true] { background: #e2f5f0; box-shadow: inset 4px 0 var(--accent); }
 .work-row strong { display: block; font-size: 1rem; overflow-wrap: anywhere; }
 .work-row small, .work-meta { display: block; font-size: .87rem; font-weight: 400; margin-top: .35rem; color: var(--muted); }

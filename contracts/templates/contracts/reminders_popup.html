@@ -36,20 +36,21 @@
     <div class="work-split">
         <section class="work-list" aria-label="Reminders">
         {% for r in rows %}
-            <button class="work-row" data-row="{{ r.pk }}" aria-controls="detail-{{ r.pk }}" aria-pressed="false">
-                <span><strong>{{ r.reminder_title|default:"Untitled reminder" }}</strong><small>{{ r.target }}</small></span>
+            {# A div, not a button: the contract number inside is a real link and links can't nest in buttons. #}
+            <div class="work-row" role="button" tabindex="0" data-row="{{ r.pk }}" aria-controls="detail-{{ r.pk }}" aria-pressed="false">
+                <span><strong>{{ r.reminder_title|default:"Untitled reminder" }}</strong><small>{% if r.contract_url %}<a href="{{ r.contract_url }}" target="_blank" rel="noopener" data-open-main title="Open contract {{ r.contract_number }}">{{ r.contract_number }}</a>{{ r.target_suffix }}{% else %}{{ r.target }}{% endif %}</small></span>
                 {% if r.reminder_completed %}<span class="work-badge">Completed</span>
                 {% elif r.late_days > 0 %}<span class="work-badge late">{{ r.late_days }} day{{ r.late_days|pluralize }} late</span>
                 {% elif r.reminder_date == business_date %}<span class="work-badge today">Today</span>
                 {% else %}<span class="work-badge">{{ r.reminder_date|date:"M j, Y"|default:"No date" }}</span>{% endif %}
-            </button>
+            </div>
         {% endfor %}
         {% include 'contracts/partials/work_pager.html' %}
         </section>
         <section class="work-detail" aria-label="Selected reminder">
         {% for r in rows %}
             <article hidden id="detail-{{ r.pk }}" data-date="{{ r.reminder_date|date:'Y-m-d' }}" data-done="{{ r.reminder_completed|yesno:'1,0,0' }}">
-                <div class="work-eyebrow">{{ r.target }}</div>
+                <div class="work-eyebrow">{% if r.contract_url %}<a href="{{ r.contract_url }}" target="_blank" rel="noopener" data-open-main>{{ r.contract_number }}</a>{{ r.target_suffix }}{% else %}{{ r.target }}{% endif %}</div>
                 <h2>{{ r.reminder_title|default:"Untitled reminder" }}</h2>
                 <div class="work-meta">Due {{ r.reminder_date|date:"M j, Y"|default:"date not set" }}{% if r.extension_count %} · {{ r.extension_count }} extension{{ r.extension_count|pluralize }} · Originally {{ r.original_reminder_date|date:"M j, Y" }}{% endif %}</div>
                 {% if r.reminder_completed %}<div class="work-meta">Completed {{ r.reminder_completed_date|date:"M j, Y" }} {{ r.reminder_completed_user.username }}</div>{% endif %}
@@ -72,8 +73,8 @@
                 {% endif %}
                 {% if r.contract_url %}<nav class="work-links">
                     <a target="_blank" rel="noopener" href="{{ r.history_url }}">Activity timeline</a>
-                    <a target="_blank" rel="noopener" href="{{ r.contract_url }}">Open contract</a>
-                    {% if r.clin_url %}<a target="_blank" rel="noopener" href="{{ r.clin_url }}">Open CLIN</a>{% endif %}
+                    <a target="_blank" rel="noopener" href="{{ r.contract_url }}" data-open-main>Open contract</a>
+                    {% if r.clin_url %}<a target="_blank" rel="noopener" href="{{ r.clin_url }}" data-open-main>Open CLIN</a>{% endif %}
                 </nav>{% endif %}
             </article>
         {% endfor %}

@@ -25,7 +25,27 @@
             detail.scrollIntoView({block: 'start'});
         }
     }
-    rows.forEach(row => row.addEventListener('click', () => select(row, true)));
+    rows.forEach(row => {
+        row.addEventListener('click', () => select(row, true));
+        // Rows are role="button" divs (they hold a contract link), so wire the keys a button gets for free.
+        row.addEventListener('keydown', event => {
+            if (event.target !== row || (event.key !== 'Enter' && event.key !== ' ')) return;
+            event.preventDefault();
+            select(row, true);
+        });
+    });
+    // Contract / CLIN links load in the main ERP window when this popup has one; otherwise a new tab.
+    app.addEventListener('click', event => {
+        const link = event.target.closest('a[data-open-main]');
+        if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) return;
+        try {
+            if (window.opener && !window.opener.closed) {
+                event.preventDefault();
+                window.opener.location.href = link.href;
+                window.opener.focus();
+            }
+        } catch { /* Opener unreachable: fall back to the link's new tab. */ }
+    });
     const result = new URLSearchParams(location.hash.slice(1));
     const nextIndex = Math.max(0, Math.min(Number(result.get('index')) || 0, rows.length - 1));
     select(rows[nextIndex]);
