@@ -88,6 +88,16 @@ queued); daytime `poll_we_won_today` background task; manual AW upload at
 `/dibbs/awards/import/` (staff only). All stage via raw `executemany` into
 `dibbs_award_staging` and call `usp_process_award_staging`.
 
+**Nightly retries:** Phase 1 inventory and each queued date get up to four
+attempts for navigation timeouts and transient Chromium connection, DNS or
+offline errors. Parse and selector failures do not retry. Each attempt closes
+Playwright before the next wait (90, 180, then 360 seconds). The WebJob logs
+the next attempt, delay and short error, then reports progress every 60 seconds.
+If inventory exhausts retries, the command reports `DIBBS unreachable`, sends
+one failure alert when Graph and `AWARDS_ALERT_EMAIL` are configured, and exits
+1. Stale `IN_PROGRESS` cleanup and date sync run only after inventory succeeds.
+Explicit `--date` runs still skip inventory and clean up stale batches at startup.
+
 **Batch delete:** `/dibbs/import/batch/<id>/delete/` removes the batch's approved
 sources and every solicitation nothing else points at. Relations from models with
 `dibbs_disposable = True` (quote's auto-seeded state + matches) don't count as work.

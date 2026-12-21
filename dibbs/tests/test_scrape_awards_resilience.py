@@ -1,7 +1,10 @@
-"""Tests for scrape_awards per-date isolation and circuit breaker."""
+"""Tests for scrape_awards inventory retries, per-date isolation and circuit breaker."""
 
 from datetime import date, timedelta
-from unittest.mock import patch
+from io import StringIO
+from unittest.mock import MagicMock, call, patch
+
+from playwright.sync_api import Error, TimeoutError as PlaywrightTimeout
 
 from django.db import DatabaseError
 from django.test import TestCase
@@ -33,6 +36,110 @@ class ScrapeAwardsResilienceTests(TestCase):
             scrape_status=status,
             last_attempted_at=timezone.now() - timedelta(hours=1),
         )
+
+    def _inventory_sessions(self, *errors):
+        self.cmd.stdout = StringIO()
+        sessions = []
+
+        def launch():
+            session = MagicMock()
+            browser = session.__enter__.return_value.chromium.launch.return_value
+            context = browser.new_context.return_value
+            page = context.new_page.return_value
+            page.goto.side_effect = errors[len(sessions)]
+            page.locator.return_value.count.return_value = 1
+            sessions.append((session, browser, context))
+            return session
+
+        def check_closed(seconds):
+            session, browser, context = sessions[-1]
+            context.close.assert_called_once_with()
+            browser.close.assert_called_once_with()
+            session.__exit__.assert_called_once()
+            self.assertLessEqual(seconds, 60)
+
+        self.enterContext(patch("playwright.sync_api.sync_playwright", side_effect=launch))
+        sleep = self.enterContext(patch(
+            "dibbs.management.commands.scrape_awards.time.sleep", side_effect=check_closed
+        ))
+        return sessions, sleep
+
+    def test_inventory_navigation_timeout_then_success(self):
+        sessions, sleep = self._inventory_sessions(
+            PlaywrightTimeout("Page.goto: Timeout 60000ms exceeded."), None
+        )
+        yesterday = date.today() - timedelta(days=1)
+        with (
+            patch("dibbs.services.dibbs_awards_scraper.get_available_dates_from_dibbs",
+                  return_value=[yesterday]),
+            patch.object(self.cmd, "_scrape_single_date_from_batch",
+                         return_value=(True, None)) as scrape,
+            patch.object(self.cmd, "_check_and_notify_expiring_dates"),
+            patch.object(self.cmd, "_run_competitor_entity_extraction") as final,
+        ):
+            self.cmd.handle()
+        self.assertEqual(len(sessions), 2)
+        sessions[-1][0].__exit__.assert_called_once()
+        self.assertEqual(sleep.call_args_list, [call(60), call(30)])
+        self.assertEqual(scrape.call_args.args[0].scrape_date, yesterday)
+        final.assert_called_once()
+
+    def test_inventory_exhaustion_alerts_once_without_batch_writes(self):
+        self._batch(date(2026, 6, 1), AwardImportBatch.SCRAPE_IN_PROGRESS)
+        sessions, sleep = self._inventory_sessions(*(
+            Error(f"Page.goto: net::ERR_CONNECTION_{reason} at DIBBS\nCall log: details")
+            for reason in ("RESET", "REFUSED", "CLOSED", "TIMED_OUT")
+        ))
+        with (
+            self.settings(GRAPH_MAIL_ENABLED=True),
+            patch.dict("os.environ", AWARDS_ALERT_EMAIL="alerts@example.com"),
+            patch("dibbs.management.commands.scrape_awards.send_mail_via_graph") as mail,
+            self.assertNumQueries(0),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            self.cmd.handle()
+        self.assertEqual(raised.exception.code, 1)
+        self.assertEqual(len(sessions), 4)
+        for session, browser, context in sessions:
+            context.close.assert_called_once_with()
+            browser.close.assert_called_once_with()
+            session.__exit__.assert_called_once()
+        mail.assert_called_once()
+        self.assertEqual(mail.call_args.kwargs["to_address"], "alerts@example.com")
+        self.assertIn("DIBBS unreachable", mail.call_args.kwargs["subject"])
+        log = self.cmd.stdout.getvalue()
+        self.assertEqual(log.count("DIBBS unreachable"), 1)
+        self.assertNotIn("Call log:", log)
+        for attempt, wait, reason in [(2, 90, "RESET"), (3, 180, "REFUSED"), (4, 360, "CLOSED")]:
+            self.assertIn(
+                f"attempt {attempt}/4 in {wait}s after Page.goto: net::ERR_CONNECTION_{reason}", log
+            )
+        self.assertEqual(sleep.call_args_list, [call(60), call(30)] + [call(60)] * 9)
+        self.assertEqual(log.count("until retry."), 8)
+
+    def test_inventory_non_network_failures_propagate(self):
+        for error in (ValueError("bad date"), PlaywrightTimeout("Locator.click: Timeout 15000ms exceeded."),
+                      Error("Page.goto: net::ERR_CERT_DATE_INVALID")):
+            with self.subTest(error=error):
+                sessions, sleep = self._inventory_sessions(error)
+                with self.assertRaises(type(error)):
+                    self.cmd.handle()
+                self.assertEqual(len(sessions), 1)
+                sleep.assert_not_called()
+
+    def test_per_date_navigation_timeout_uses_same_backoff(self):
+        batch = self._batch(date(2026, 6, 1))
+        with (
+            patch.object(self.cmd, "_fetch_available_dates", return_value=[batch.scrape_date]),
+            patch.object(self.cmd, "_scrape_single_date_from_batch", side_effect=[
+                (False, "Page.goto: Timeout 60000ms exceeded."), (True, None)
+            ]) as scrape,
+            patch.object(self.cmd, "_check_and_notify_expiring_dates"),
+            patch("dibbs.management.commands.scrape_awards.time.sleep") as sleep,
+        ):
+            self.cmd._run_full_reconciliation()
+        self.assertEqual(scrape.call_count, 2)
+        self.assertEqual(sleep.call_args_list, [call(60), call(30)])
 
     def test_single_import_failure_marks_only_that_batch_failed(self):
         d1 = date(2026, 6, 7)

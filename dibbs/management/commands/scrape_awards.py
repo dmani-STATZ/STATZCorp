@@ -18,24 +18,24 @@ logger = logging.getLogger(__name__)
 
 _CHROMIUM_ARGS = ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"]
 
-# Retry config for per-date scrapes  connection-level errors only
-_MAX_SCRAPE_RETRIES = 3
+# Shared by inventory and per-date scrapes.
 _SCRAPE_BACKOFF_SECONDS = [90, 180, 360]   # wait before attempt 2, 3, 4
+_MAX_SCRAPE_RETRIES = len(_SCRAPE_BACKOFF_SECONDS)
 
 # Abort remaining queue after this many consecutive failed dates (systemic fault).
 MAX_CONSECUTIVE_FAILURES = 3
 
 # Playwright/Chromium network error prefixes that are worth retrying.
 # Parse errors, 404s, and assertion failures are NOT retryable.
-_RETRYABLE_ERROR_FRAGMENTS = [
-    "net::ERR_",
+_RETRYABLE_ERROR_FRAGMENTS = (
     "ERR_CONNECTION_RESET",
     "ERR_CONNECTION_REFUSED",
+    "ERR_CONNECTION_CLOSED",
+    "ERR_CONNECTION_TIMED_OUT",
     "ERR_NAME_NOT_RESOLVED",
     "ERR_INTERNET_DISCONNECTED",
     "ERR_TIMED_OUT",
-    "TargetClosedError",
-]
+)
 
 
 class Command(BaseCommand):
@@ -52,7 +52,26 @@ class Command(BaseCommand):
 
     def _is_retryable_error(self, error_str: str) -> bool:
         """Returns True if the error string looks like a transient network failure."""
-        return any(frag in error_str for frag in _RETRYABLE_ERROR_FRAGMENTS)
+        # Per-date scrapes return str(exc). Ignore Playwright's multiline call log.
+        message = error_str.partition("\n")[0]
+        return message.startswith(("Page.goto: Timeout ", "Frame.goto: Timeout ")) or any(
+            token.removeprefix("net::") in _RETRYABLE_ERROR_FRAGMENTS
+            for token in message.split()
+        )
+
+    def _wait_for_retry(self, label: str, retry_num: int, error: str) -> None:
+        short_error = error.partition("\n")[0][:200]
+        remaining = _SCRAPE_BACKOFF_SECONDS[retry_num - 1]
+        self._activity(
+            f"{label}: attempt {retry_num + 1}/{_MAX_SCRAPE_RETRIES + 1} "
+            f"in {remaining}s after {short_error}"
+        )
+        while remaining:
+            delay = min(60, remaining)
+            time.sleep(delay)
+            remaining -= delay
+            if remaining:
+                self._activity(f"{label}: {remaining}s until retry.")
 
     def _send_job_failure_email(self, subject_detail: str, body: str) -> None:
         """
@@ -116,8 +135,7 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}
             help="Run reconciliation and show what would be scraped, without scraping.",
         )
 
-    def handle(self, *args, **options):
-        self._activity("Command started.")
+    def _cleanup_stuck_batches(self) -> None:
         n = self._fail_stuck_in_progress_batches()
         self._activity(
             f"Stuck IN_PROGRESS cleanup: marked {n} batch(es) as FAILED."
@@ -125,9 +143,12 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}
             else "Stuck IN_PROGRESS cleanup: none found."
         )
 
+    def handle(self, *args, **options):
+        self._activity("Command started.")
         dry_run = options.get("dry_run", False)
 
         if options.get("date"):
+            self._cleanup_stuck_batches()
             self._activity("--date mode: single-date scrape (reconciliation skipped).")
             target_date = self._parse_date(options["date"])
             self._scrape_single_date(target_date)
@@ -229,12 +250,10 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}
 
     def _fetch_available_dates(self) -> list[date]:
         """
-        Opens one browser session, accepts DoD warning, hits AwdDates.aspx,
-        returns all available dates sorted oldest-first. Closes browser.
-        No ORM calls inside this method.
+        Fetch inventory oldest-first. Each attempt owns its Playwright session.
         """
         try:
-            from playwright.sync_api import sync_playwright
+            from playwright.sync_api import Error as PlaywrightError, sync_playwright
         except ImportError:
             self.stderr.write(
                 self.style.ERROR(
@@ -248,6 +267,21 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}
                 "Install with: pip install playwright && playwright install chromium",
             )
 
+        for attempt in range(1, _MAX_SCRAPE_RETRIES + 2):
+            try:
+                return self._fetch_available_dates_once(sync_playwright)
+            except PlaywrightError as exc:
+                error = str(exc)
+                if not self._is_retryable_error(error):
+                    raise
+                if attempt > _MAX_SCRAPE_RETRIES:
+                    self._exit_with_failure(
+                        f"DIBBS unreachable during inventory after {attempt} attempts",
+                        f"Phase 1 failed before any batch changes. Last error: {error[:500]}",
+                    )
+                self._wait_for_retry("Phase 1 inventory", attempt, error)
+
+    def _fetch_available_dates_once(self, sync_playwright) -> list[date]:
         from dibbs.services.dibbs_awards_scraper import (
             AWARDS_DATE_URL,
             NAV_TIMEOUT,
@@ -259,9 +293,10 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}
         self._activity("Phase 1: inventory — opening browser for AwdDates.aspx.")
         with sync_playwright() as pw:
             browser = pw.chromium.launch(headless=True, args=_CHROMIUM_ARGS)
-            context = browser.new_context(user_agent=USER_AGENT)
-            page = context.new_page()
+            context = None
             try:
+                context = browser.new_context(user_agent=USER_AGENT)
+                page = context.new_page()
                 accept_dod_warning(page)
                 page.goto(
                     AWARDS_DATE_URL,
@@ -269,20 +304,18 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}
                     timeout=NAV_TIMEOUT,
                 )
                 dates = get_available_dates_from_dibbs(page)
-                self.stdout.write(f"DIBBS has {len(dates)} available award dates.")
-                self._activity(
-                    f"Phase 1: inventory — browser closed; {len(dates)} date(s) from DIBBS."
-                )
-                return dates
             finally:
                 try:
-                    context.close()
+                    if context is not None:
+                        context.close()
                 except Exception:
                     pass
                 try:
                     browser.close()
                 except Exception:
                     pass
+        self._activity(f"Phase 1: inventory — browser closed; {len(dates)} date(s) from DIBBS.")
+        return dates
 
     def _sync_dates_to_db(self, available_dates: list[date]) -> None:
         """
@@ -345,6 +378,7 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}
     def _run_full_reconciliation(self, dry_run: bool = False) -> None:
         self._activity("Full reconciliation: starting.")
         available_dates = self._fetch_available_dates()
+        self._cleanup_stuck_batches()
         today = date.today()
         dates_to_sync = [d for d in available_dates if d < today]
         print(f"[scrape_awards] Today ({today}) excluded from scrape queue. {len(dates_to_sync)} date(s) eligible.")
@@ -372,11 +406,7 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}
                 if retry_num > 0:
                     batch.scrape_status = AwardImportBatch.SCRAPE_MISSING
                     batch.save(update_fields=["scrape_status"])
-                    wait = _SCRAPE_BACKOFF_SECONDS[retry_num - 1]
-                    self._activity(
-                        f"Retry {retry_num}/{_MAX_SCRAPE_RETRIES} for {batch.scrape_date} after {wait}s (error: {fail_reason})."
-                    )
-                    time.sleep(wait)
+                    self._wait_for_retry(str(batch.scrape_date), retry_num, fail_reason)
 
                 ok, fail_reason = self._scrape_single_date_from_batch(batch)
                 if ok:
