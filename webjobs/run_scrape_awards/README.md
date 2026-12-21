@@ -13,6 +13,22 @@ WebJob to exit non-zero on its own. Tunables (optional App Service env vars):
 - `COMPETITOR_ENTITY_BATCH_SIZE` (default `100`)
 - `COMPETITOR_ENTITY_MAX_DURATION_SECONDS` (default `1800`)
 
+## Scraper engine
+DIBBS is read over plain HTTP (Web Forms postbacks), not a browser. The
+WebJob and `run.sh` are unchanged: `run.sh` still installs Chromium because
+other DIBBS jobs (`dibbs_fetch`, `dibbs_pdf`) use it.
+
+- Rollback: set App Service setting `AWARDS_SCRAPER_ENGINE=playwright` to use
+  the old Chromium scraper. No redeploy needed. Remove the setting (or set
+  `http`) to go back.
+- Each run takes a SQL Server app lock. If a run is already going (e.g. a
+  manual `--date` run), the second one logs
+  `Another scrape_awards run is active (run lock held); exiting without changes.`
+  and exits 0.
+- After the queue, `Phase 3b` re-checks the 2 newest dates already marked
+  SUCCESS. A failed revisit is logged as `failed (status kept SUCCESS)` and
+  does not fail the job.
+
 ## Azure Deployment Instructions
 1. Zip ONLY the `run.sh` file (not the folder, just the file):
    - On Windows: right-click run.sh → Send to → Compressed folder
@@ -31,6 +47,6 @@ SSH into App Service and run:
   python manage.py scrape_awards --date 2026-03-25
 
 ## Logs (Azure WebJob)
-The WebJob captures **stdout and stderr** from this script. The management command prints timestamped `[scrape_awards]` lines for each phase (inventory, DB sync, scrape queue, per-date browser steps, competitor entity extraction, notifications).
+The WebJob captures **stdout and stderr** from this script. The management command prints timestamped `[scrape_awards]` lines for each phase (engine, run lock, inventory, DB sync, scrape queue, per-date `HTTP:` steps every 10 pages, Phase 3b revisit, competitor entity extraction, notifications).
 
 In Azure Portal: **App Service → WebJobs → (your job) → Logs** (or **Log stream** while the job runs).

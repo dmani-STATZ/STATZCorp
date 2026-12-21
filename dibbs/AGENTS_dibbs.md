@@ -35,7 +35,27 @@ table keyed to the solicitation/line.
 ## 4. Before changing services
 - **No Django ORM inside `with sync_playwright():`** — the mssql driver raises
   `SynchronousOnlyOperation` inside Playwright's loop. Scrapers return plain dicts;
-  persistence happens after the browser closes.
+  persistence happens after the browser closes. (Applies to `dibbs_fetch` /
+  `dibbs_pdf` and the awards scraper's Playwright fallback.)
+- **Awards scraper (`scrape_awards`):** HTTP engine in `dibbs_webforms.py` +
+  `dibbs_awards_scraper._scrape_awards_for_date_http`; one AwdRecs parser,
+  `awdrecs_parser.parse_awdrecs_html` (span-ID based). Do not add another
+  positional (`cells[i]`) parser. `scrape_awards_for_date`'s signature and
+  result keys, and the record keys (`COLUMNS` + `Pdf_Url` + 4 split URLs), are
+  the contract with the command and `import_aw_records` — keep them.
+  Retryable errors are `DibbsTransientError` (message prefix `DIBBS transient:`);
+  never make layout/parse errors retryable. Pick the next page by pager argument
+  `Page$N+1`, never by the `...` label. Keep the per-page checks (count stable,
+  current page, `Row_Num` contiguous, no repeated page, date unchanged).
+- `scrape_awards` runs under SQL Server app lock `statz_scrape_awards`; any new
+  entry path into the command's batch writes must run inside `_run_lock()`.
+  Revisits (`revisit=True`) must never reset counters or change `scrape_status`.
+- `AWARDS_SCRAPER_ENGINE=playwright` is a temporary rollback. Remove the
+  Playwright awards path (`_scrape_awards_for_date_playwright`,
+  `_fetch_available_dates_playwright`, `parse_awards_table`,
+  `normalize_award_record_for_importer`) once HTTP has run clean in prod.
+  Leave `webjobs/run_scrape_awards/run.sh`'s Chromium install alone; `dibbs_fetch`
+  / `dibbs_pdf` still need it.
 - Award inserts: raw chunked `executemany` into `dibbs_award_staging`, then
   `usp_process_award_staging`. Never `bulk_create` awards (mssql `OUTPUT INSERTED`).
   On proc failure, `awards_file_importer._call_proc` deletes that `stage_id`'s

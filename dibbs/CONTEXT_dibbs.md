@@ -38,7 +38,7 @@ spec is archived at `docs/legacy/sales_DIBBS_System_Spec.md`.
 | `services/importer.py` | IN/BQ/AS persistence (`parse_dibbs_files`, `create_import_batch`, `upsert_solicitations`, `upsert_lines_and_sources`, `run_import`, `purge_expired_pdf_blobs`) |
 | `services/parser.py` | Pure IN/BQ/AS file parser |
 | `services/dibbs_fetch.py`, `dibbs_session.py`, `dibbs_pdf.py`, `ca_parser.py` | DIBBS downloads (Playwright + requests), PDF fetch/parse, CA zip procurement history |
-| `services/awards_file_importer.py`, `awards_file_parser.py`, `awdrecs_parser.py`, `dibbs_awards_scraper.py`, `poll_we_won_today.py` | Award ingestion — all paths stage rows and call `usp_process_award_staging` |
+| `services/awards_file_importer.py`, `awards_file_parser.py`, `awdrecs_parser.py`, `dibbs_awards_scraper.py`, `dibbs_webforms.py`, `poll_we_won_today.py` | Award ingestion — all paths stage rows and call `usp_process_award_staging` |
 | `services/contract_mods.py` | DIBBS mod ↔ `contracts.Contract` matching; `mods_for_contract` used by contracts |
 | `services/mod_notifications.py` | New-mod email (Graph, from `GRAPH_MAIL_SENDER_CONTRACT`). Fired by `match_new_mods_after_import` for newly matched mods; one email per contract to `contract.reviewed_by`, else active members of the **"Contract Administrators"** group (seeded by `0005`). `DibbsAwardMod.notified_at` prevents repeats; NULL after a failed send. `rematch_unmatched_mods` does **not** notify. Needs `GRAPH_MAIL_ENABLED`; `APP_BASE_URL` adds the contract link |
 | `services/competitor_stats.py`, `competitor_supplier_intel.py` | Competitors Numbers aggregation (canonical) + award-PDF entity extraction |
@@ -81,17 +81,37 @@ harvests CA zips for open set-aside solicitations and parses procurement history
 packaging inline. Zero-record dates get an empty `ImportBatch`
 (`imported_by='auto_import_dibbs:empty'`).
 
-**Awards:** nightly `manage.py scrape_awards` (inventory → sync dates as
-`AwardImportBatch(scrape_status=MISSING)` → one Playwright session per date,
-oldest non-SUCCESS first, per-page save, 3-failure circuit breaker, today never
-queued); daytime `poll_we_won_today` background task; manual AW upload at
-`/dibbs/awards/import/` (staff only). All stage via raw `executemany` into
-`dibbs_award_staging` and call `usp_process_award_staging`.
+**Awards:** nightly `manage.py scrape_awards` (run lock → inventory → sync dates as
+`AwardImportBatch(scrape_status=MISSING)` → one session per date, oldest
+non-SUCCESS first, 3-failure circuit breaker, today (US Eastern) never queued →
+revisit the 2 newest SUCCESS dates); daytime `poll_we_won_today` background task;
+manual AW upload at `/dibbs/awards/import/` (staff only). All stage via raw
+`executemany` into `dibbs_award_staging` and call `usp_process_award_staging`.
+
+**Scraper engine:** plain HTTP Web Forms postbacks (`services/dibbs_webforms.py`)
+parsed by the span-ID parser (`awdrecs_parser.parse_awdrecs_html`, shared with
+`poll_we_won_today`). Each page is checked: DIBBS's record count unchanged, grid
+on the expected page, `Row_Num` contiguous 1..N across pages, no repeated page,
+post date unchanged. The next page is always the `Page$N+1` pager link, never
+the backwards `...`. A date whose grid says `Record Found: 0` is SUCCESS with 0
+rows. `AWARDS_SCRAPER_ENGINE=playwright` (App Service setting) switches back to
+the old Chromium scraper — rollback only, to be deleted once HTTP has run clean.
+
+**Run lock:** `scrape_awards` holds SQL Server app lock `statz_scrape_awards`
+(`sp_getapplock`, session-owned) for the whole run. A second run logs "Another
+scrape_awards run is active" and exits 0 with no changes and no alert. Holding
+the lock is what makes the startup "stale IN_PROGRESS → FAILED" cleanup safe.
+
+**Revisit:** after the queue, the 2 newest SUCCESS dates still on DIBBS (not
+scraped earlier in the run) are re-scraped to catch late postings and PDF links.
+Counters are not reset (the proc adds with `+=`), the status never changes, and a
+failed revisit is only logged — no circuit breaker, no alert.
 
 **Nightly retries:** Phase 1 inventory and each queued date get up to four
-attempts for navigation timeouts and transient Chromium connection, DNS or
-offline errors. Parse and selector failures do not retry. Each attempt closes
-Playwright before the next wait (90, 180, then 360 seconds). The WebJob logs
+attempts for transient failures: network errors, timeouts, HTTP 5xx, a DoD
+consent bounce, or the grid moving mid-scan (messages start `DIBBS transient:`;
+the Playwright fallback keeps its navigation-timeout / Chromium network rules).
+Layout and parse failures do not retry. Waits are 90, 180, then 360 seconds. The WebJob logs
 the next attempt, delay and short error, then reports progress every 60 seconds.
 If inventory exhausts retries, the command reports `DIBBS unreachable`, sends
 one failure alert when Graph and `AWARDS_ALERT_EMAIL` are configured, and exits

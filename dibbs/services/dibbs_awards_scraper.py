@@ -1,22 +1,44 @@
 """
 Scrape DIBBS daily award records from AwdRecs.aspx (www.dibbs.bsm.dla.mil).
 
-Playwright is required. Does not touch the database — callers persist via awards_file_importer.
+Two engines, chosen by the ``AWARDS_SCRAPER_ENGINE`` env var:
+
+* ``http`` (default): plain HTTP Web Forms postbacks via ``dibbs_webforms``,
+  parsed with the span-ID parser in ``awdrecs_parser``, with per-page
+  integrity checks (record count stable, current page, Row_Num contiguous,
+  no repeated page, date unchanged).
+* ``playwright``: the original headless-Chromium scraper, kept as a rollback
+  for one release.
+
+Does not touch the database — callers persist via awards_file_importer.
 """
 
 from __future__ import annotations
 
 import logging
 import math
+import os
 import re
 import time
 from collections.abc import Callable
 from datetime import date, datetime
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 from bs4 import BeautifulSoup
 
 logger = logging.getLogger(__name__)
+
+ENGINE_ENV_VAR = "AWARDS_SCRAPER_ENGINE"
+ENGINE_HTTP = "http"
+ENGINE_PLAYWRIGHT = "playwright"
+ROWS_PER_PAGE = 50
+
+
+def scraper_engine() -> str:
+    """``playwright`` only when explicitly requested; anything else is ``http``."""
+    raw = (os.environ.get(ENGINE_ENV_VAR) or "").strip().lower()
+    return ENGINE_PLAYWRIGHT if raw == ENGINE_PLAYWRIGHT else ENGINE_HTTP
 
 BASE_URL = "https://www.dibbs.bsm.dla.mil"
 WARNING_URL = f"{BASE_URL}/dodwarning.aspx?goto=/"
@@ -100,7 +122,11 @@ def get_available_dates_from_dibbs(page) -> list[date]:
     Caller is responsible for having accepted the DoD warning and navigated to AwdDates.aspx.
     Returns dates sorted oldest-first.
     """
-    html = page.content()
+    return parse_available_dates(page.content())
+
+
+def parse_available_dates(html: str) -> list[date]:
+    """All post dates linked from AwdDates.aspx HTML, oldest-first."""
     soup = BeautifulSoup(html, "html.parser")
     found: set[date] = set()
     for a in soup.find_all("a", href=True):
@@ -390,6 +416,278 @@ def click_next_ellipsis(page) -> bool:
 
 
 def scrape_awards_for_date(
+    award_date: date,
+    batch_id: int,
+    on_page_complete: Callable[[list[dict[str, str]], int, int], None],
+    activity_log: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """
+    Scrape all award records for one date with the engine picked by
+    ``AWARDS_SCRAPER_ENGINE`` (default ``http``).
+
+    ``on_page_complete(records, page_num, total_pages)`` is called once per page
+    with plain dicts (the 12 ``COLUMNS`` + ``Pdf_Url`` + the 4 split URL keys).
+
+    Returns keys: success, raw_expected_rows, expected_rows, actual_rows,
+    pages_scraped, is_truncated, error.
+    """
+    if scraper_engine() == ENGINE_PLAYWRIGHT:
+        return _scrape_awards_for_date_playwright(
+            award_date=award_date,
+            batch_id=batch_id,
+            on_page_complete=on_page_complete,
+            activity_log=activity_log,
+        )
+    return _scrape_awards_for_date_http(
+        award_date=award_date,
+        on_page_complete=on_page_complete,
+        activity_log=activity_log,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# HTTP engine                                                                 #
+# --------------------------------------------------------------------------- #
+
+
+def _empty_result() -> dict[str, Any]:
+    return {
+        "success": False,
+        "raw_expected_rows": 0,
+        "expected_rows": 0,
+        "actual_rows": 0,
+        "pages_scraped": 0,
+        "is_truncated": False,
+        "error": None,
+    }
+
+
+def _posted_date_of(url: str) -> date | None:
+    """The post date an AwdRecs URL asks for, or None if it is not a post-date query."""
+    parts = urlsplit(url)
+    args = {k.lower(): v[0] for k, v in parse_qs(parts.query).items()}
+    if not parts.path.lower().endswith("/awards/awdrecs.aspx"):
+        return None
+    if args.get("category", "").lower() != "post":
+        return None
+    try:
+        return datetime.strptime(args.get("value", ""), "%m-%d-%Y").date()
+    except ValueError:
+        return None
+
+
+def _to_importer_record(raw: dict[str, str], award_date: date) -> dict[str, str]:
+    """
+    Shape a ``parse_awdrecs_html`` row exactly like the Playwright path's
+    ``normalize_award_record_for_importer`` output, so stored data is unchanged:
+    whitespace collapsed, ``$`` / spaces dropped from price, Award_Date
+    defaulted to the post date. (Unlike the old path, » is not stripped from
+    free-text fields; the parser already cleans the contract-number fields.)
+    """
+    out: dict[str, str] = {}
+    for col in COLUMNS:
+        out[col] = " ".join((raw.get(col) or "").split())
+    price = out.get("Total_Contract_Price", "")
+    if price:
+        out["Total_Contract_Price"] = price.replace("$", "").replace(" ", "").strip()
+    if not out.get("Award_Date"):
+        out["Award_Date"] = award_date.strftime("%m-%d-%Y")
+    for key in (
+        "Pdf_Url",
+        "award_basic_number_url",
+        "award_basic_package_view_url",
+        "delivery_order_number_url",
+        "delivery_order_package_view_url",
+    ):
+        out[key] = (raw.get(key) or "").strip()
+    return out
+
+
+def next_pager_control(soup: BeautifulSoup, current_page: int):
+    """
+    The grid pager link that goes to ``current_page + 1``.
+
+    DIBBS pager arguments are ``Page$N`` for numbered links *and* for the two
+    ``...`` links (the leading one points back, e.g. Page$10 from page 20; the
+    trailing one points forward, e.g. Page$21). Picking by argument rather than
+    by label means the backwards ellipsis can never be chosen.
+
+    Returns None when there is no next page. Raises DibbsLayoutError when the
+    pager skips ahead (a gap).
+    """
+    from dibbs.services.dibbs_webforms import DibbsLayoutError, postback_args
+
+    table = soup.find("table", id=re.compile(r"grdAward", re.I)) or soup
+    targets: dict[int, Any] = {}
+    for a in table.find_all("a"):
+        event = postback_args(a)
+        if not event:
+            continue
+        arg = event[1]
+        if arg.startswith("Page$") and arg[5:].isdigit():
+            targets.setdefault(int(arg[5:]), a)
+    if current_page + 1 in targets:
+        return targets[current_page + 1]
+    if any(n > current_page + 1 for n in targets):
+        raise DibbsLayoutError(f"Gap in pager after page {current_page}")
+    return None
+
+
+def _scrape_awards_for_date_http(
+    award_date: date,
+    on_page_complete: Callable[[list[dict[str, str]], int, int], None],
+    activity_log: Callable[[str], None] | None = None,
+    session_factory: Callable[[], Any] | None = None,
+) -> dict[str, Any]:
+    from dibbs.services.awdrecs_parser import (
+        parse_awdrecs_html,
+        parse_current_page,
+        parse_record_count,
+    )
+    from dibbs.services.dibbs_webforms import (
+        DibbsLayoutError,
+        DibbsScrapeError,
+        DibbsTransientError,
+        DibbsWebSession,
+    )
+
+    def _emit(msg: str) -> None:
+        if activity_log:
+            activity_log(msg)
+
+    result = _empty_result()
+    actual_rows = 0
+    pages_scraped = 0
+    web = DibbsWebSession(delay=PAGE_DELAY, session_factory=session_factory)
+    try:
+        _emit(f"HTTP: opening DIBBS session for {award_date.isoformat()}.")
+        page = web.get(build_awards_url(award_date))
+
+        raw_expected_rows = parse_record_count(page.html)
+        if raw_expected_rows is None:
+            raise DibbsLayoutError(
+                "Awards grid page has no record count (lblRecCount missing)."
+            )
+        is_truncated = raw_expected_rows > DIBBS_MAX_DISPLAY_RECORDS
+        expected_rows = (
+            DIBBS_MAX_DISPLAY_RECORDS if is_truncated else raw_expected_rows
+        )
+        if is_truncated:
+            _emit(
+                f"WARNING: DIBBS reports {raw_expected_rows:,} record(s), but DIBBS web portal "
+                f"caps display at {DIBBS_MAX_DISPLAY_RECORDS:,} record(s) ({DIBBS_MAX_PAGES} pages max). "
+                f"Scrape will fetch the maximum available {DIBBS_MAX_DISPLAY_RECORDS:,} records."
+            )
+        result["raw_expected_rows"] = raw_expected_rows
+        result["expected_rows"] = expected_rows
+        result["is_truncated"] = is_truncated
+
+        if expected_rows == 0:
+            if parse_awdrecs_html(page.html):
+                raise DibbsLayoutError("DIBBS reports 0 records but the grid has rows.")
+            _emit("HTTP: DIBBS reports 0 record(s) for this post date.")
+            result["success"] = True
+            return result
+
+        last_page = min(DIBBS_MAX_PAGES, math.ceil(expected_rows / ROWS_PER_PAGE))
+        _emit(
+            f"HTTP: DIBBS reports {raw_expected_rows} row(s) "
+            f"({expected_rows} displayable), {last_page} page(s) to fetch."
+        )
+
+        seen_pages: set[tuple[int, ...]] = set()
+        next_row_num = 1
+        for p in range(1, last_page + 1):
+            if p > 1:
+                control = next_pager_control(page.soup, p - 1)
+                if control is None:
+                    raise DibbsLayoutError(
+                        f"Pager ended at page {p - 1} of {last_page}."
+                    )
+                if p % 10 == 0:
+                    _emit(f"HTTP: page {p} of {last_page}.")
+                page = web.postback(page, control)
+
+            # --- per-page integrity checks ---------------------------------
+            if _posted_date_of(page.url) != award_date:
+                raise DibbsLayoutError(
+                    f"Result date or search category changed on page {p}: {page.url[:200]}"
+                )
+            count_now = parse_record_count(page.html)
+            if count_now != raw_expected_rows:
+                raise DibbsTransientError(
+                    f"Record count changed during scan on page {p} "
+                    f"({raw_expected_rows} -> {count_now})."
+                )
+            if last_page > 1:
+                current = parse_current_page(page.html)
+                if current != p:
+                    raise DibbsTransientError(
+                        f"Expected grid page {p}, DIBBS returned page {current}."
+                    )
+
+            raw_rows = parse_awdrecs_html(page.html)
+            if not raw_rows:
+                raise DibbsLayoutError(f"No award rows recognized on page {p}.")
+            try:
+                row_nums = tuple(int(r.get("Row_Num") or "") for r in raw_rows)
+            except ValueError as exc:
+                raise DibbsLayoutError(f"Non-numeric Row_Num on page {p}.") from exc
+            if row_nums in seen_pages:
+                raise DibbsTransientError(f"Repeated page at {p}.")
+            seen_pages.add(row_nums)
+            expected_nums = tuple(range(next_row_num, next_row_num + len(row_nums)))
+            if row_nums != expected_nums:
+                raise DibbsTransientError(
+                    f"Row_Num gap on page {p}: expected {next_row_num}.."
+                    f"{expected_nums[-1]}, got {row_nums[0]}..{row_nums[-1]}."
+                )
+            next_row_num += len(row_nums)
+
+            records = [_to_importer_record(r, award_date) for r in raw_rows]
+            on_page_complete(records, p, last_page)
+            actual_rows += len(records)
+            pages_scraped += 1
+
+        result["error"] = None
+        result["success"] = actual_rows == expected_rows
+    except DibbsScrapeError as exc:
+        result["error"] = str(exc)
+        result["success"] = False
+    except Exception as exc:
+        logger.exception("scrape_awards_for_date (http) failed")
+        result["error"] = str(exc)
+        result["success"] = False
+    finally:
+        result["actual_rows"] = actual_rows
+        result["pages_scraped"] = pages_scraped
+        web.close()
+
+    return result
+
+
+def fetch_available_dates_http(session_factory: Callable[[], Any] | None = None) -> list[date]:
+    """
+    Inventory via plain HTTP: every post date linked from AwdDates.aspx,
+    oldest-first. Raises DibbsTransientError / DibbsLayoutError.
+    """
+    from dibbs.services.dibbs_webforms import DibbsLayoutError, DibbsWebSession
+
+    with DibbsWebSession(delay=PAGE_DELAY, session_factory=session_factory) as web:
+        page = web.get(AWARDS_DATE_URL)
+    dates = parse_available_dates(page.html)
+    if not dates:
+        raise DibbsLayoutError("No award post dates found on AwdDates.aspx.")
+    return dates
+
+
+# --------------------------------------------------------------------------- #
+# Playwright engine (rollback only — remove after the HTTP engine has run    #
+# clean in production)                                                        #
+# --------------------------------------------------------------------------- #
+
+
+def _scrape_awards_for_date_playwright(
     award_date: date,
     batch_id: int,
     on_page_complete: Callable[[list[dict[str, str]], int, int], None],

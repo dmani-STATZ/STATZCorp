@@ -184,8 +184,14 @@ def _extract_award_basic_number(span: Tag) -> str:
             if child.name == "img":
                 continue  # skip spacer images
             # PDF document-link wraps the contract number — take its text.
+            # DIBBS renders two such links: an icon-only one (<img>, no text)
+            # followed by the text link. Skip the icon one, or every award that
+            # has a base PDF comes back blank and is dropped.
             if child.name == "a" and (child.get("title") or "") == _PDF_TITLE_BASIC:
-                text_parts.append(child.get_text())
+                link_text = child.get_text()
+                if not link_text.strip():
+                    continue
+                text_parts.append(link_text)
                 break
             # Stop at <br>, <span>, or other <a> — everything useful is before them.
             break
@@ -218,6 +224,41 @@ def _extract_award_basic_number(span: Tag) -> str:
 
     # If one is empty, return whichever is non-empty.
     return parsed_text or href_contract
+
+
+def _find_href_by_title(cell: Tag | None, title: str) -> str:
+    if cell is None:
+        return ""
+    a = cell.find("a", href=True, title=title)
+    if a:
+        return (a.get("href") or "").strip()
+    return ""
+
+
+def _find_href_containing(cell: Tag | None, substring: str) -> str:
+    if cell is None:
+        return ""
+    for a in cell.find_all("a", href=True):
+        href = (a.get("href") or "").strip()
+        if substring in href:
+            return href
+    return ""
+
+
+def _span_cell(span: Tag | None) -> Tag | None:
+    """The <td> that holds a field span (URL links live in the same cell)."""
+    if span is None:
+        return None
+    return span.find_parent("td") or span
+
+
+def _row_num(tr: Tag) -> str:
+    """Grid row number: the _lblRowNum span, else the first cell's text."""
+    span = _find_span_by_suffix(tr, "_lblRowNum")
+    if span is not None:
+        return _clean(span.get_text(strip=True))
+    td = tr.find("td")
+    return _clean(td.get_text(strip=True)) if td is not None else ""
 
 
 def _find_span_by_suffix(tr: Tag, suffix: str) -> Tag | None:
@@ -286,6 +327,63 @@ def parse_awdrecs_html(html: str) -> list[dict]:
         # Additive document-link capture (blank when row has no PDF icon).
         row["Pdf_Url"] = _extract_row_pdf_url(tr)
 
+        # Grid row number (global 1..N across all pages) and the split URL
+        # columns the nightly scraper stages. Additive: callers that only read
+        # the required keys are unaffected.
+        row["Row_Num"] = _row_num(tr)
+        abn_cell = _span_cell(abn_span)
+        do_cell = _span_cell(_find_span_by_suffix(tr, "_lblDeliveryOrder"))
+        row["award_basic_number_url"] = _find_href_by_title(abn_cell, _PDF_TITLE_BASIC)
+        row["award_basic_package_view_url"] = _find_href_containing(abn_cell, "AwdRec.aspx")
+        row["delivery_order_number_url"] = _find_href_by_title(do_cell, _PDF_TITLE_DO)
+        row["delivery_order_package_view_url"] = _find_href_containing(do_cell, "AwdRec.aspx")
+
         rows_out.append(row)
 
     return rows_out
+
+
+_REC_COUNT_SPAN_ID = "ctl00_cph1_lblRecCount"
+
+
+def parse_record_count(html: str) -> int | None:
+    """
+    Read DIBBS's own record count from ``span#ctl00_cph1_lblRecCount``
+    ("Records Found: 3399", "Record Found: 0").
+
+    Returns None when the span is missing or has no number, so callers can
+    tell "DIBBS says zero" apart from "page not recognized".
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    span = soup.find("span", id=_REC_COUNT_SPAN_ID)
+    if span is None:
+        return None
+    m = re.search(r"\d[\d,]*", span.get_text(" ", strip=True))
+    if not m:
+        return None
+    return int(m.group().replace(",", ""))
+
+
+def parse_current_page(html: str) -> int | None:
+    """
+    The grid's current page number: the pager cell that holds a plain
+    <span>N</span> instead of a __doPostBack link. None when there is no pager
+    (single-page result).
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    table = soup.find("table", id=_GRID_TABLE_ID)
+    if table is None:
+        return None
+    for td in table.find_all("td"):
+        if "Page$" not in str(td) and td.find("span", id=True) is None:
+            span = td.find("span")
+            if span is not None and td.find("a") is None:
+                text = span.get_text(strip=True)
+                parent_row = td.find_parent("tr")
+                if (
+                    text.isdigit()
+                    and parent_row is not None
+                    and "Page$" in str(parent_row)
+                ):
+                    return int(text)
+    return None

@@ -2,19 +2,46 @@ import logging
 import os
 import sys
 import time
-from datetime import date, timedelta
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta
 
 from django.conf import settings
 from django.core.management.base import BaseCommand
-from django.db import DatabaseError, IntegrityError, transaction
+from django.db import DatabaseError, IntegrityError, connection, transaction
 from django.utils import timezone
 
 from mailer.services.graph_mail import send_mail_via_graph
 from dibbs.models import AwardImportBatch
 from dibbs.services.awards_file_importer import import_aw_records
-from dibbs.services.dibbs_awards_scraper import scrape_awards_for_date
+from dibbs.services.dibbs_awards_scraper import (
+    ENGINE_PLAYWRIGHT,
+    fetch_available_dates_http,
+    scrape_awards_for_date,
+    scraper_engine,
+)
+from dibbs.services.dibbs_webforms import TRANSIENT_PREFIX, DibbsTransientError
 
 logger = logging.getLogger(__name__)
+
+# SQL Server application lock name: one scrape_awards run at a time.
+RUN_LOCK_RESOURCE = "statz_scrape_awards"
+
+# Re-check this many of the newest SUCCESS post dates each full run, to pick up
+# late DLA postings and newly attached PDF links.
+RECENT_REVISIT_COUNT = 2
+
+# DIBBS publishes on US Eastern time.
+DLA_TIME_ZONE = "America/New_York"
+
+
+def dla_today() -> date:
+    """Today's date in DLA (US Eastern) time, independent of the server clock."""
+    try:
+        from zoneinfo import ZoneInfo
+
+        return datetime.now(ZoneInfo(DLA_TIME_ZONE)).date()
+    except Exception:
+        return timezone.localdate()
 
 _CHROMIUM_ARGS = ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"]
 
@@ -54,6 +81,8 @@ class Command(BaseCommand):
         """Returns True if the error string looks like a transient network failure."""
         # Per-date scrapes return str(exc). Ignore Playwright's multiline call log.
         message = error_str.partition("\n")[0]
+        if message.startswith(TRANSIENT_PREFIX):
+            return True
         return message.startswith(("Page.goto: Timeout ", "Frame.goto: Timeout ")) or any(
             token.removeprefix("net::") in _RETRYABLE_ERROR_FRAGMENTS
             for token in message.split()
@@ -145,22 +174,72 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}
 
     def handle(self, *args, **options):
         self._activity("Command started.")
+        self._activity(f"Scraper engine: {scraper_engine()}.")
         dry_run = options.get("dry_run", False)
 
-        if options.get("date"):
-            self._cleanup_stuck_batches()
-            self._activity("--date mode: single-date scrape (reconciliation skipped).")
-            target_date = self._parse_date(options["date"])
-            self._scrape_single_date(target_date)
-        else:
-            self._run_full_reconciliation(dry_run=dry_run)
+        with self._run_lock() as acquired:
+            if not acquired:
+                self._activity(
+                    "Another scrape_awards run is active (run lock held); "
+                    "exiting without changes."
+                )
+                return
 
-        # Final phase: competitor 1155 entity extraction (new + historical backlog).
-        # Skipped on --dry-run. Fault-isolated — never fails the scrape job.
-        if not dry_run:
-            self._run_competitor_entity_extraction()
+            if options.get("date"):
+                self._cleanup_stuck_batches()
+                self._activity("--date mode: single-date scrape (reconciliation skipped).")
+                target_date = self._parse_date(options["date"])
+                self._scrape_single_date(target_date)
+            else:
+                self._run_full_reconciliation(dry_run=dry_run)
+
+            # Final phase: competitor 1155 entity extraction (new + historical backlog).
+            # Skipped on --dry-run. Fault-isolated — never fails the scrape job.
+            if not dry_run:
+                self._run_competitor_entity_extraction()
 
         self._activity("Command finished.")
+
+    @contextmanager
+    def _run_lock(self):
+        """
+        Exclusive SQL Server application lock for the whole run, so a manual run
+        and the WebJob can never work the same batches at once. Session-owned:
+        SQL Server releases it automatically if the process dies.
+
+        Holding it is what makes ``_cleanup_stuck_batches`` safe: any
+        IN_PROGRESS AUTO_SCRAPE batch seen under the lock belongs to a dead run.
+
+        No-op on non-SQL Server backends (SQLite in CI / tests).
+        """
+        if connection.vendor != "microsoft":
+            yield True
+            return
+
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SET NOCOUNT ON; DECLARE @r int; "
+                "EXEC @r = sp_getapplock @Resource = %s, @LockMode = 'Exclusive', "
+                "@LockOwner = 'Session', @LockTimeout = 0; SELECT @r;",
+                [RUN_LOCK_RESOURCE],
+            )
+            row = cursor.fetchone()
+        acquired = bool(row) and row[0] is not None and row[0] >= 0
+        if acquired:
+            self._activity("Run lock acquired.")
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                try:
+                    with connection.cursor() as cursor:
+                        cursor.execute(
+                            "EXEC sp_releaseapplock @Resource = %s, @LockOwner = 'Session';",
+                            [RUN_LOCK_RESOURCE],
+                        )
+                except Exception as exc:
+                    # Released anyway when the connection closes.
+                    self._activity(f"Run lock release failed (released on disconnect): {exc}")
 
     def _run_competitor_entity_extraction(self) -> None:
         """
@@ -249,6 +328,29 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}
             )
 
     def _fetch_available_dates(self) -> list[date]:
+        """
+        Fetch inventory oldest-first, retrying transient DIBBS failures with the
+        shared backoff. HTTP by default; Playwright when AWARDS_SCRAPER_ENGINE=playwright.
+        """
+        if scraper_engine() == ENGINE_PLAYWRIGHT:
+            return self._fetch_available_dates_playwright()
+
+        for attempt in range(1, _MAX_SCRAPE_RETRIES + 2):
+            try:
+                self._activity("Phase 1: inventory — fetching AwdDates.aspx over HTTP.")
+                dates = fetch_available_dates_http()
+                self._activity(f"Phase 1: inventory — {len(dates)} date(s) from DIBBS.")
+                return dates
+            except DibbsTransientError as exc:
+                error = str(exc)
+                if attempt > _MAX_SCRAPE_RETRIES:
+                    self._exit_with_failure(
+                        f"DIBBS unreachable during inventory after {attempt} attempts",
+                        f"Phase 1 failed before any batch changes. Last error: {error[:500]}",
+                    )
+                self._wait_for_retry("Phase 1 inventory", attempt, error)
+
+    def _fetch_available_dates_playwright(self) -> list[date]:
         """
         Fetch inventory oldest-first. Each attempt owns its Playwright session.
         """
@@ -379,9 +481,9 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}
         self._activity("Full reconciliation: starting.")
         available_dates = self._fetch_available_dates()
         self._cleanup_stuck_batches()
-        today = date.today()
+        today = dla_today()
         dates_to_sync = [d for d in available_dates if d < today]
-        print(f"[scrape_awards] Today ({today}) excluded from scrape queue. {len(dates_to_sync)} date(s) eligible.")
+        print(f"[scrape_awards] Today ({today}, DLA time) excluded from scrape queue. {len(dates_to_sync)} date(s) eligible.")
         self._sync_dates_to_db(dates_to_sync)
 
         # Materialize before the write loop (no MARS).
@@ -453,6 +555,12 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}
                 self._activity("Sleeping 30s before next scrape to avoid DIBBS rate limiting.")
                 time.sleep(30)
 
+        self._revisit_recent_success_dates(
+            eligible_dates=dates_to_sync,
+            scraped_this_run={b.scrape_date for b in queue},
+            pause_first=bool(queue),
+        )
+
         self._check_and_notify_expiring_dates()
 
         if failed_dates:
@@ -467,45 +575,104 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}
                 f"The following award date(s) failed to scrape:\n{lines}",
             )
 
+    def _revisit_recent_success_dates(
+        self,
+        eligible_dates: list[date],
+        scraped_this_run: set[date],
+        pause_first: bool,
+    ) -> None:
+        """
+        Phase 3b: quietly re-scrape the newest SUCCESS dates still on DIBBS to
+        pick up late postings / PDF links. Counters accumulate (the staging proc
+        adds with +=), the status never changes, and a failure is only logged —
+        it never trips the circuit breaker or sends the failure email.
+        """
+        if RECENT_REVISIT_COUNT <= 0 or not eligible_dates:
+            return
+        batches = list(
+            AwardImportBatch.objects.filter(
+                source=AwardImportBatch.SOURCE_AUTO_SCRAPE,
+                scrape_status=AwardImportBatch.SCRAPE_SUCCESS,
+                scrape_date__in=list(eligible_dates),
+            )
+            .exclude(scrape_date__in=list(scraped_this_run))
+            .order_by("-scrape_date")[:RECENT_REVISIT_COUNT]
+        )
+        if not batches:
+            self._activity("Phase 3b: no recent SUCCESS dates to revisit.")
+            return
+
+        self._activity(
+            "Phase 3b: revisiting recent SUCCESS date(s): "
+            + ", ".join(b.scrape_date.isoformat() for b in batches)
+            + "."
+        )
+        for idx, batch in enumerate(batches):
+            if pause_first or idx > 0:
+                self._activity("Sleeping 30s before next scrape to avoid DIBBS rate limiting.")
+                time.sleep(30)
+            try:
+                ok, reason = self._scrape_single_date_from_batch(batch, revisit=True)
+            except Exception as exc:
+                ok, reason = False, str(exc)[:500]
+                logger.exception("Revisit failed for scrape_date=%s", batch.scrape_date)
+            if ok:
+                self._activity(f"Phase 3b: revisit of {batch.scrape_date} complete.")
+            else:
+                short = (reason or "").partition("\n")[0][:300]
+                self._activity(
+                    f"Phase 3b: revisit of {batch.scrape_date} failed (status kept SUCCESS): {short}"
+                )
+
     def _scrape_single_date_from_batch(
-        self, batch: AwardImportBatch
+        self, batch: AwardImportBatch, revisit: bool = False
     ) -> tuple[bool, str | None]:
         """
-        Scrapes one date. Opens browser, scrapes, closes browser.
-        While Playwright is active, ``on_page_complete`` only accumulates rows in memory
-        (no ORM). After ``scrape_awards_for_date()`` returns, ``import_aw_records()``
-        runs once and final batch status is saved.
-        Returns (False, error_message) if scrape_status is FAILED; (True, None) otherwise.
-        """
-        self._activity(
-            f"Phase 3: starting scrape for date {batch.scrape_date} (batch_id={batch.pk})."
-        )
-        self.stdout.write(f"Scraping {batch.scrape_date}...")
+        Scrapes one date, then ``import_aw_records()`` runs once and the final
+        batch status is saved. ``on_page_complete`` only accumulates rows in
+        memory (no ORM) — required while the Playwright fallback is active.
+        Returns (False, error_message) if the scrape failed; (True, None) otherwise.
 
-        batch.scrape_status = AwardImportBatch.SCRAPE_IN_PROGRESS
-        batch.last_attempted_at = timezone.now()
-        batch.pages_scraped = 0
-        batch.row_count = 0
-        batch.awards_created = 0
-        batch.faux_created = 0
-        batch.faux_upgraded = 0
-        batch.mods_created = 0
-        batch.mods_skipped = 0
-        batch.we_won_count = 0
-        batch.save(
-            update_fields=[
-                "scrape_status",
-                "last_attempted_at",
-                "pages_scraped",
-                "row_count",
-                "awards_created",
-                "faux_created",
-                "faux_upgraded",
-                "mods_created",
-                "mods_skipped",
-                "we_won_count",
-            ]
-        )
+        ``revisit=True`` re-scrapes an existing SUCCESS batch without resetting
+        its counters or touching its status: a failed revisit leaves the batch
+        exactly as it was apart from ``last_attempted_at``.
+        """
+        original_status = batch.scrape_status
+        if revisit:
+            self._activity(
+                f"Phase 3b: revisiting date {batch.scrape_date} (batch_id={batch.pk})."
+            )
+            self.stdout.write(f"Revisiting {batch.scrape_date}...")
+        else:
+            self._activity(
+                f"Phase 3: starting scrape for date {batch.scrape_date} (batch_id={batch.pk})."
+            )
+            self.stdout.write(f"Scraping {batch.scrape_date}...")
+
+            batch.scrape_status = AwardImportBatch.SCRAPE_IN_PROGRESS
+            batch.last_attempted_at = timezone.now()
+            batch.pages_scraped = 0
+            batch.row_count = 0
+            batch.awards_created = 0
+            batch.faux_created = 0
+            batch.faux_upgraded = 0
+            batch.mods_created = 0
+            batch.mods_skipped = 0
+            batch.we_won_count = 0
+            batch.save(
+                update_fields=[
+                    "scrape_status",
+                    "last_attempted_at",
+                    "pages_scraped",
+                    "row_count",
+                    "awards_created",
+                    "faux_created",
+                    "faux_upgraded",
+                    "mods_created",
+                    "mods_skipped",
+                    "we_won_count",
+                ]
+            )
 
         all_records: list[dict] = []
         result: dict = {
@@ -568,7 +735,7 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}
 
                 if all_records:
                     self.stdout.write(
-                        f"  Browser closed. Saving {len(all_records)} records to DB..."
+                        f"  Scrape complete. Saving {len(all_records)} records to DB..."
                     )
                     sys.stdout.flush()
 
@@ -637,19 +804,30 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}
                 if not fail_reason:
                     fail_reason = "Scrape left IN_PROGRESS; marked FAILED in finally."
                     result["error"] = fail_reason
-            batch.expected_rows = result.get("expected_rows")
-            batch.pages_scraped = result.get("pages_scraped") or 0
+            failed = batch.scrape_status == AwardImportBatch.SCRAPE_FAILED
             batch.last_attempted_at = timezone.now()
-            batch.save(
-                update_fields=[
-                    "scrape_status",
-                    "expected_rows",
-                    "pages_scraped",
-                    "last_attempted_at",
-                ]
-            )
+            if revisit:
+                # Never downgrade; only refresh grid stats when the revisit worked.
+                batch.scrape_status = original_status
+                fields = ["last_attempted_at"]
+                if not failed:
+                    batch.expected_rows = result.get("expected_rows")
+                    batch.pages_scraped = result.get("pages_scraped") or 0
+                    fields += ["expected_rows", "pages_scraped"]
+                batch.save(update_fields=fields)
+            else:
+                batch.expected_rows = result.get("expected_rows")
+                batch.pages_scraped = result.get("pages_scraped") or 0
+                batch.save(
+                    update_fields=[
+                        "scrape_status",
+                        "expected_rows",
+                        "pages_scraped",
+                        "last_attempted_at",
+                    ]
+                )
 
-        if batch.scrape_status == AwardImportBatch.SCRAPE_FAILED:
+        if failed:
             return False, fail_reason or result.get("error") or (
                 "Scrape ended with status FAILED."
             )
