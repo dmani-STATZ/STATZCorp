@@ -195,7 +195,7 @@ Run repo-wide search before any of these changes:
 - `reports/views.py` `CORE_TABLES` is a hardcoded schema prompt list. Update it when core table names change.
 - The BQ export column map (documented in `quote/CONTEXT_quote.md` §8–10) is a strict contract. Field renames must update the writer.
 - Validate export changes end-to-end in:
-- `contracts` (CSV/XLSX and folder tracking exports),
+- `contracts` (CSV/XLSX exports),
 - `quote` (BQ export),
 - `reports` (CSV export),
 - `training` and `accesslog` (PDF exports),

@@ -8,7 +8,7 @@
     *   Core Models: `Contract`, `Clin` (Contract Line Item Number), `IdiqContract`, `Supplier`, `Nsn` (National Stock Number), `Address`, `Contact`.
     *   Supporting/Lookup Models: `ContractStatus`, `Buyer`, `ContractType`, `ClinType`, `CanceledReason`, `SalesClass`, `SpecialPaymentTerms`, `SupplierType`, `CertificationType`, `ClassificationType`.
     *   Generic Relations: `Note`, `Reminder`, `PaymentHistory` (attachable to multiple models like `Contract`, `Clin`, `IdiqContract` via ContentType framework).
-    *   Workflow/Tracking: `FolderTracking` (tracks physical/workflow status), `ClinAcknowledgment`, `Expedite`.
+    *   Workflow/Tracking: `ClinAcknowledgment`, `Expedite`.
     *   Financial: `ContractSplit` (defines how contract value is allocated).
     *   Document-related: `AcknowledgementLetter`.
     *   Optimized Views: `ClinView`, `NsnView` (read-only models mapping to database views for performance).
@@ -22,7 +22,7 @@
     *   Includes standard forms like `ContractSearchForm`.
 
 3.  **Views (Modular Structure in `contracts/views/`):
-    *   Follows the `modular-views-rule`, organizing views into separate files based on functionality (e.g., `contract_views.py`, `clin_views.py`, `supplier_views.py`, `note_views.py`, `reminder_views.py`, `dashboard_views.py`, `folder_tracking_views.py`, `finance_views.py`, etc.).
+    *   Follows the `modular-views-rule`, organizing views into separate files based on functionality (e.g., `contract_views.py`, `clin_views.py`, `supplier_views.py`, `note_views.py`, `reminder_views.py`, `dashboard_views.py`, `finance_views.py`, etc.).
     *   Views are imported into `contracts/views/__init__.py`.
     *   Likely uses a mix of Class-Based Views (CBVs) (e.g., `ContractDetailView`, `ClinCreateView`) and Function-Based Views (FBVs) (e.g., `add_note`, `export_contract_log`).
     *   Includes views for CRUD operations, specialized actions (close, cancel, review), dashboard display, document generation/processing, AJAX interactions, and API endpoints.
@@ -30,7 +30,7 @@
 4.  **URLs (`contracts/urls.py`):
     *   Maps URL patterns to the modular views.
     *   Provides RESTful-style URLs for managing contracts, CLINs, suppliers, notes, reminders, etc.
-    *   Includes URLs for dashboard, contract log, folder tracking, IDIQ contracts, finance views, and API endpoints.
+    *   Includes URLs for dashboard, contract log, IDIQ contracts, finance views, and API endpoints.
 
 5.  **Templates (`contracts/templates/contracts/`):
     *   Contains HTML templates for rendering views (dashboards, detail pages, forms, lists, modals).
@@ -69,7 +69,6 @@
     *   **Acknowledgement Letters:** Data is captured (`AcknowledgementLetterForm`), and letters can be generated and viewed (`/acknowledgement-letter/...`).
     *   **DD Form 1155:** Experimental parsing and related URLs were removed in 2026-04-30; do not re-add.
 7.  **Workflow & Tracking:**
-    *   `FolderTracking` allows users to manage and view the status of contract folders through different stages (`/folder-tracking/...`).
     *   `ClinAcknowledgment` tracks steps related to CLIN acknowledgements.
     *   `Expedite` tracks contract expediting efforts.
 8.  **Dashboard & Reporting:**

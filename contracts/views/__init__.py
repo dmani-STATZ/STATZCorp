@@ -121,16 +121,6 @@ from .contract_log_views import (
     download_contract_log_export,
 )
 
-from .folder_tracking_views import (
-    folder_tracking,
-    add_folder_tracking,
-    close_folder_tracking,
-    toggle_highlight,
-    export_folder_tracking,
-    update_folder_field,
-    search_contracts
-)
-
 from .idiq_views import (
     IdiqContractDetailView,
     IdiqContractUpdateView,
@@ -205,13 +195,6 @@ from .dynamic_tracker_views import (
 from . import clin_fix_views  # noqa: F401
 
 __all__ = [
-    'folder_tracking',
-    'add_folder_tracking',
-    'close_folder_tracking',
-    'toggle_highlight',
-    'export_folder_tracking',
-    'update_folder_field',
-    'search_contracts',
     'FinanceAuditView',
     'update_acknowledgment_letter',
     'code_table_admin',

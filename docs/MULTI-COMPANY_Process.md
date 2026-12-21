@@ -34,7 +34,7 @@ Views assume a single global dataset. We need a request-scoped “active company
 
 Milestone 3: Update the rest of the views/forms/APIs to respect request.active_company (Issue 3). This is where comprehensive regression testing matters.
 -Issue 3 – Queries, forms, and APIs ignore company scope
-All read/write paths must filter by company to prevent data leakage. This affects dashboards (contracts/views/dashboard_views.py), management screens (contracts/views/contract_views.py, contracts/views/folder_tracking_views.py), processing pipelines (processing/views/processing_views.py, processing/views/api_views.py), and forms.
+All read/write paths must filter by company to prevent data leakage. This affects dashboards (contracts/views/dashboard_views.py), management screens (contracts/views/contract_views.py), processing pipelines (processing/views/processing_views.py, processing/views/api_views.py), and forms.
 
 
 Milestone 4: Finish tagging ancillary tables (reminders, notes, etc.) and update documentation/tests (remaining pieces of Issues 1 & 4).

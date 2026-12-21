@@ -117,7 +117,7 @@ This app is **core infrastructure**. Changes here can break authentication, acce
 - `suppliers.openrouter_config` — `context_processors.user_preferences` imports `get_openrouter_model_info` from suppliers; any restructuring of suppliers AI config breaks this
 
 ### Other apps that depend on this app:
-- **`contracts`** — imports `users` models in at least 5 files: `forms.py`, `context_processors.py`, `views/company_views.py`, `views/acknowledgment_views.py`, `views/dashboard_views.py`, `views/folder_tracking_views.py`; this is the heaviest external consumer of the `users` app
+- **`contracts`** — imports `users` models in at least 5 files: `forms.py`, `context_processors.py`, `views/company_views.py`, `views/acknowledgment_views.py`, `views/dashboard_views.py`; this is the heaviest external consumer of the `users` app
 - **`reports/views.py`** — imports from `users`; verify what it imports before changing user models or URL names
 - **`STATZWeb/middleware.py`** — imports `AppPermission`, `AppRegistry` from `users.models` for permission checking (separate from `users/middleware.py`)
 - **`STATZWeb/views.py`** — imports from `users`; check before renaming URL names or models

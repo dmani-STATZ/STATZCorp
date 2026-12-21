@@ -29,8 +29,6 @@ from contracts.models import (
     Contract,
     ContractRecord,
     Expedite,
-    FolderStack,
-    FolderTracking,
     IdiqContract,
     IdiqContractDetails,
     Note,
@@ -117,14 +115,6 @@ ISOLATION_CASES = [
     ("delete_reminder", "post", lambda t: reverse("contracts:delete_reminder", args=[t.reminder.pk]), None, "form"),
     ("reminder_extend_api", "post", lambda t: reverse("contracts:reminder_extend_api", args=[t.reminder.pk]),
      lambda t: {"days": 3}, "json"),
-    # Folder tracking
-    ("add_folder_tracking", "post", lambda t: reverse("contracts:add_folder_tracking"),
-     lambda t: {"contract": t.contract_no_folder.pk}, "form"),
-    ("close_folder_tracking", "post", lambda t: reverse("contracts:close_folder_tracking", args=[t.folder.pk]),
-     None, "form"),
-    ("toggle_highlight", "post", lambda t: reverse("contracts:toggle_highlight", args=[t.folder.pk]), None, "form"),
-    ("update_folder_field", "post", lambda t: reverse("contracts:update_folder_field", args=[t.folder.pk]),
-     lambda t: {"field": "partial", "value": "hijacked"}, "form"),
     # Dynamic tracker
     ("tracker_detail", "get", lambda t: reverse("contracts:tracker_detail", args=[t.schema.pk]), None, None),
     ("tracker_api_schema", "get", lambda t: reverse("contracts:tracker_api_schema", args=[t.schema.pk]),
@@ -181,7 +171,7 @@ ISOLATION_CASES = [
 ]
 
 # Company-owned routes that take the record id in the request body, not the URL.
-BODY_ID_ROUTES = {"create_shipment", "add_folder_tracking"}
+BODY_ID_ROUTES = {"create_shipment"}
 
 # Every int-id route in the contracts and transactions URL namespaces.
 #   tested  - covered by ISOLATION_CASES above
@@ -198,8 +188,8 @@ ROUTE_REVIEW = {
         "finance_audit_detail", "clin_detail", "clin_acknowledgment_update", "add_note", "note_update",
         "note_detail_json", "delete_note", "get_combined_notes", "get_combined_notes_with_clin",
         "add_note_reminder", "toggle_reminder", "mark_reminder_complete", "edit_reminder",
-        "reminders_popup_edit", "delete_reminder", "reminder_extend_api", "close_folder_tracking",
-        "toggle_highlight", "update_folder_field", "tracker_detail", "tracker_api_schema",
+        "reminders_popup_edit", "delete_reminder", "reminder_extend_api",
+        "tracker_detail", "tracker_api_schema",
         "tracker_add_column", "tracker_update_column", "tracker_delete_column",
         "tracker_reorder_columns", "api_update_column_width", "tracker_add_record",
         "tracker_update_record", "tracker_close_record", "tracker_delete_record",
@@ -241,8 +231,8 @@ ROUTE_REVIEW = {
         "supplier_add_certification", "supplier_update_certification", "supplier_delete_certification",
         "supplier_add_classification", "supplier_update_classification",
         "supplier_delete_classification", "get_supplier_info", "contact_detail", "contact_update",
-        "contact_delete", "address_detail", "address_update", "address_delete", "folderstack_move",
-        "folderstack_delete", "company_edit", "company_delete",
+        "contact_delete", "address_detail", "address_update", "address_delete",
+        "company_edit", "company_delete",
     },
     "deferred": {
         "idiq_contract_detail", "idiq_contract_update", "idiq_contract_close", "idiq_contract_reopen",
@@ -274,9 +264,6 @@ class CompanyIsolationBase(TestCase):
 
         cls.contract = Contract.objects.create(
             company=cls.company_a, contract_number="ISO-A-0001", po_number="PO-A-1",
-        )
-        cls.contract_no_folder = Contract.objects.create(
-            company=cls.company_a, contract_number="ISO-A-0002",
         )
         cls.own_contract = Contract.objects.create(company=cls.company_b, contract_number="ISO-B-0001")
 
@@ -310,11 +297,6 @@ class CompanyIsolationBase(TestCase):
             company=cls.company_a,
             note=cls.note,
             reminder_completed=False,
-        )
-
-        cls.stack = FolderStack.objects.create(name="COS", color="#ffffff", order=1)
-        cls.folder = FolderTracking.objects.create(
-            contract=cls.contract, stack="1 - COS", stack_id=cls.stack, added_by=cls.owner,
         )
 
         cls.schema = TrackerSchema.objects.create(
@@ -374,10 +356,6 @@ class CompanyIsolationBase(TestCase):
                     "reminder_title", "reminder_completed", "reminder_date",
                 )
             ),
-            "folders": list(
-                FolderTracking.objects.filter(contract__company=self.company_a)
-                .order_by("pk").values_list("pk", "closed", "highlight", "partial")
-            ),
             "schema": list(
                 TrackerSchema.objects.filter(pk=self.schema.pk).values_list(
                     "columns", "column_order", "system_col_widths",
@@ -416,11 +394,6 @@ class CompanyIsolationTests(CompanyIsolationBase):
         covered = {label.split(":")[0] for label, *_ in ISOLATION_CASES}
         self.assertEqual(covered, ROUTE_REVIEW["tested"] | BODY_ID_ROUTES)
 
-    def test_folder_tracking_list_hides_other_company(self):
-        response = self.client.get(reverse("contracts:folder_tracking"))
-        self.assertEqual(response.status_code, 200)
-        self.assertNotIn(self.folder.pk, [f.pk for f in response.context["folders"]])
-
 
 class CompanyOwnerAccessTests(CompanyIsolationBase):
     """The same routes still work for a member of the owning company."""
@@ -455,15 +428,6 @@ class CompanyOwnerAccessTests(CompanyIsolationBase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["success"])
-
-        response = self.client.post(reverse("contracts:toggle_highlight", args=[self.folder.pk]))
-        self.assertEqual(response.status_code, 200)
-        self.folder.refresh_from_db()
-        self.assertTrue(self.folder.highlight)
-
-    def test_owner_sees_own_rows_in_lists(self):
-        response = self.client.get(reverse("contracts:folder_tracking"))
-        self.assertIn(self.folder.pk, [f.pk for f in response.context["folders"]])
 
 
 class CsrfEnforcementTests(CompanyIsolationBase):

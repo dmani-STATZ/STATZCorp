@@ -123,14 +123,6 @@ from .views import (
     request_contract_log_export,
     contract_log_export_status,
     download_contract_log_export,
-    # Folder Tracking views
-    folder_tracking,
-    add_folder_tracking,
-    close_folder_tracking,
-    toggle_highlight,
-    export_folder_tracking,
-    search_contracts,
-    update_folder_field,
     # CLIN Splits
     add_clin_split,
     update_clin_split,
@@ -200,12 +192,6 @@ from .views.acknowledgment_views import (
 from .views import payment_history_views
 from .views import note_views
 from .views import purchase_order_views
-from .views.folder_tracking_views import (
-    folderstack_list,
-    folderstack_save,
-    folderstack_move,
-    folderstack_delete,
-)
 from .views.dynamic_tracker_views import (
     tracker_list,
     tracker_create,
@@ -695,28 +681,6 @@ urlpatterns = [
         "addresses/<int:pk>/delete/", AddressDeleteView.as_view(), name="address_delete"
     ),
     path("addresses/selector/", AddressSelectorView.as_view(), name="address_selector"),
-    # Folder Tracking
-    path("folder-tracking/", folder_tracking, name="folder_tracking"),
-    path("folder-tracking/search/", search_contracts, name="search_contracts"),
-    path("folder-tracking/add/", add_folder_tracking, name="add_folder_tracking"),
-    path(
-        "folder-tracking/<int:pk>/close/",
-        close_folder_tracking,
-        name="close_folder_tracking",
-    ),
-    path(
-        "folder-tracking/<int:pk>/toggle-highlight/",
-        toggle_highlight,
-        name="toggle_highlight",
-    ),
-    path(
-        "folder-tracking/export/", export_folder_tracking, name="export_folder_tracking"
-    ),
-    path(
-        "folder-tracking/<int:pk>/update-field/",
-        update_folder_field,
-        name="update_folder_field",
-    ),
     # IDIQ Contract URLs
     path(
         "idiq/",
@@ -967,13 +931,6 @@ urlpatterns = [
         "api/contract/<int:contract_pk>/packaging/",
         get_packaging_modal,
         name="get_packaging_modal",
-    ),
-    # FolderStack AJAX endpoints
-    path("folder-stack/list/", folderstack_list, name="folderstack_list"),
-    path("folder-stack/save/", folderstack_save, name="folderstack_save"),
-    path("folder-stack/<int:pk>/move/", folderstack_move, name="folderstack_move"),
-    path(
-        "folder-stack/<int:pk>/delete/", folderstack_delete, name="folderstack_delete"
     ),
     # Company management (superuser-only)
     path("companies/", CompanyListView.as_view(), name="company_list"),

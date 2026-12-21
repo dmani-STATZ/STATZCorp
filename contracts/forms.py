@@ -755,18 +755,6 @@ class ContactForm(BaseModelForm):
         # Suggest supplier names via HTML datalist (see template).
         self.fields['company'].widget.attrs.setdefault('list', 'supplier-company-options')
 
-class ContractSearchForm(forms.Form):
-    search_query = forms.CharField(
-        required=False,
-        widget=forms.TextInput(attrs={
-            'class': 'form-control',
-            'placeholder': 'Search by Contract Number or PO Number...',
-            'hx-get': '/contracts/folder-tracking/search/',
-            'hx-trigger': 'keyup changed delay:500ms',
-            'hx-target': '#search-results'
-        })
-    )
-
 class ContractTypeForm(BaseModelForm):
     class Meta:
         model = ContractType

@@ -10,10 +10,10 @@ This file defines safe-edit guidance for AI coding agents and future developers 
 ## 2. App Scope
 
 **Owns:**
-- Canonical data for `Contract`, `Clin`, `Company`, `GovAction`, `FolderTracking`, `ClinSplit`, `Expedite`, `Note`, `Reminder`, `PaymentHistory`, `AcknowledgementLetter`, `ClinAcknowledgment`, `ClinShipment`, `IdiqContract`
+- Canonical data for `Contract`, `Clin`, `Company`, `GovAction`, `ClinSplit`, `Expedite`, `Note`, `Reminder`, `PaymentHistory`, `AcknowledgementLetter`, `ClinAcknowledgment`, `ClinShipment`, `IdiqContract`
 - All lookup/code tables: `ContractStatus`, `Buyer`, `ContractType`, `ClinType`, `SalesClass`, `SpecialPaymentTerms`, `CanceledReason`
 - The multi-tenant `Company` model and its branding/SharePoint configuration
-- The full contract lifecycle UI: dashboard, contract management page, CLIN detail, folder tracking, finance audit, contract log, IDIQ pages
+- The full contract lifecycle UI: dashboard, contract management page, CLIN detail, finance audit, contract log, IDIQ pages
 - All note, reminder, and payment history tracking for contracts and CLINs
 - Acknowledgement letter generation and supplier management UI (delegates model reads to `suppliers` app)
 
@@ -85,7 +85,7 @@ This file defines safe-edit guidance for AI coding agents and future developers 
 
 ### Before changing views
 - `contracts/views/mixins.py` — `ActiveCompanyQuerysetMixin` must remain on every queryset-based view; removing it leaks cross-tenant data
-- `contracts/views/contract_views.py` — central hub; `ContractManagementView` builds a large context (CLINs, notes, splits, GovActions, folder tracking); adding keys here affects the main template
+- `contracts/views/contract_views.py` — central hub; `ContractManagementView` builds a large context (CLINs, notes, splits, GovActions); adding keys here affects the main template
 - `contracts/views/gov_action_views.py` — the helper `_gov_action_to_json()` is the single source of truth for the JSON shape of Gov Action AJAX responses. Both `gov_action_create` and `gov_action_update` must use it. Do not add fields to one endpoint without adding them to the helper.
 - `contracts/views/payment_history_views.py` — the `delete_payment_history_entry` and `update_payment_history_entry` views recalculate and write back totals to the parent model using `_sync_entity_total_after_history_change` (same field-write logic as the POST handler). If you add new payment types or entity types to PaymentHistory in the future, update the POST handler AND both delete/update handlers (or extend `_sync_entity_total_after_history_change`).
 - `contracts/views/finance_views.py` — `payment_activity_rollup` in `FinanceAuditView.get_context_data` returns ALL PaymentHistory entries for the contract and CLINs (no `payment_info` filter). Each dict includes `entity_type`, `entity_id`, `payment_type`, `current_value`, and `payment_date`. If you add fields to this dict, also update the `finance_audit.html` Payment Activity card template that renders it. Also: `Clin.adjusted_gross` now includes ALL finance lines (CLIN-level and partial-level). Split recalculation lives in `contracts/services/contract_create.py` (`recalc_split_values()`), shared by `create_contract_from_payload` and `split_views.recalc_splits`. If you change adj gross or packaging/charges deduction logic, update `recalc_split_values()` and keep it in sync with `Contract.adjusted_gross`. If you add finance line filtering anywhere that uses `partial__isnull=True` to scope adj gross calculations, you are reintroducing the old inconsistency — do not do this.
@@ -163,7 +163,6 @@ This file defines safe-edit guidance for AI coding agents and future developers 
 - `contracts/utils/excel_utils.py` — wraps openpyxl with a lazy-import pattern to avoid NumPy conflicts; do not add direct `import openpyxl` elsewhere in the app
 - `contracts/views/contract_log_views.py` — export logic reads CLIN fields by name; field renames here must be propagated
 - Contract Log grid, CSV/XLSX exports and the Export button (`request_contract_log_export`) all take filters through `_applied_log_filters()` (keys in `LOG_FILTER_KEYS`; never `page`/`per_page`). A new sidebar filter must be added there and in `_apply_log_filters()`. The Export button returns the XLSX directly up to `INTERACTIVE_EXPORT_MAX_ROWS` matching CLINs and queues a `ContractLogExportJob` above that. Direct XLSX responses carry `X-Export-Row-Count` (the button shows it); export overlay cleanup lives only in `exportContractLog()`'s `finish()`. Tests: `contracts/tests/test_contract_log_export.py`.
-- `contracts/views/folder_tracking_views.py` — Excel export maps `FolderTracking` field names directly to column headers
 
 ### Before changing permissions/security logic
 - `contracts/views/mixins.py` — `ActiveCompanyQuerysetMixin` raises `PermissionDenied` without active company
@@ -228,12 +227,6 @@ This file defines safe-edit guidance for AI coding agents and future developers 
 - `contracts/forms.py` (form widget update)
 - `contracts/views/code_table_views.py` (register in admin page)
 - `contracts/templates/contracts/code_table_admin.html`
-
-### Changing folder tracking stacks
-- `contracts/models.py` (`FolderTracking.stack` choices and `STACK_COLORS`)
-- `contracts/views/folder_tracking_views.py` (color helpers, stack logic)
-- `contracts/templates/contracts/folder_tracking.html` (color rendering)
-- `contracts/utils/excel_utils.py` or folder tracking export helpers (column mapping)
 
 ### Changing supplier display in contracts
 - `contracts/views/supplier_views.py`
@@ -418,7 +411,7 @@ Fields on `Contract` and `Clin` that appear to be tracked include: `contract_num
 - Superuser-only views use `@user_passes_test(lambda u: u.is_superuser)`. Do not downgrade to `is_staff` — these views expose company config, logo upload, and bulk SharePoint updates.
 - Note **delete** still requires `request.user == note.created_by or request.user.is_staff` in views (`delete_note`). **Edit** in `note_update` and **`note_detail_json`** `can_edit` / `can_manage_reminder`: `note.created_by == request.user OR note.assigned_to == request.user` only — **no `is_staff` exception** (staff is most users; `Note.assigned_to` is the delegation mechanism). **UI:** In **`partials/notes_popup_tab_panel.html`** and **`partials/notes_list.html`**, the **Edit** button is shown when `request.user == note.created_by or request.user == note.assigned_to`. The meta row reads **Assigned to** *username* **on** *date*: `assigned_to.username` if set, else `created_by.username`. Reminder create/update/delete on a note in `note_update` / `add_note` follows the same edit permission; `reminder_user` is chosen from POST (any active user, default `request.user`). The meta-row **reminder pill** (when `current_user_has_reminder`) and the full note body open **`#noteFullViewModal`**; Mark Complete / Incomplete POSTs to `contracts:toggle_reminder`.
 - Reminder completion toggle requires ownership check. Same pattern.
-- Exports (contract log, folder tracking) are accessible to any logged-in user in the active company — treat them as sensitive; do not make them publicly accessible.
+- Exports (contract log) are accessible to any logged-in user in the active company — treat them as sensitive; do not make them publicly accessible.
 - Audit fields (`created_by`, `modified_by`) must be populated by views on create/update. Do not skip them — the contract log and admin both surface these.
 - No shipment endpoint is CSRF-exempt (removed 2026-12-14; every JS caller sends `X-CSRFToken` and nothing uses HTMX for them). Do not add `csrf_exempt` to a session-authenticated view.
 - **Company scoping helper:** look up company-owned records by id with `get_scoped_or_404(request, Model_or_queryset, **lookup)` or filter with `scoped(qs, company)` from `contracts/services/company_scope.py`. `COMPANY_PATHS` there is the single map from each model to its company (Clin goes through `contract__company`). Another company's record is a 404, never a 403. A view with a catch-all `except Exception` must re-raise `SCOPE_EXCEPTIONS` first. `ActiveCompanyQuerysetMixin` uses the same map.
@@ -443,7 +436,7 @@ Fields on `Contract` and `Clin` that appear to be tracked include: `contract_num
 ## 9. View / URL / Template Change Rules
 
 - **URL namespace is `contracts`.** There are ~90 named patterns. Before renaming any URL name, search the entire codebase for `contracts:<url_name>` (in templates with `{% url %}`) and `reverse('contracts:...')` in Python.
-- **`ContractManagementView`** builds a large context dict from multiple queries (CLINs, notes, splits, GovActions, expedite, folder tracking). Adding a new context key is safe; removing or renaming an existing key requires checking `contract_management.html` and all its `{% include %}` partials. Passes **`explorer_uri`** into context via **`build_explorer_uri(contract.get_sharepoint_relative_path())`** for the Documents split button (Open in Explorer); returns `''` for legacy/unmappable paths — the template renders a disabled Explorer action in that case.
+- **`ContractManagementView`** builds a large context dict from multiple queries (CLINs, notes, splits, GovActions, expedite). Adding a new context key is safe; removing or renaming an existing key requires checking `contract_management.html` and all its `{% include %}` partials. Passes **`explorer_uri`** into context via **`build_explorer_uri(contract.get_sharepoint_relative_path())`** for the Documents split button (Open in Explorer); returns `''` for legacy/unmappable paths — the template renders a disabled Explorer action in that case.
 - **`openShipmentsModal(clinId)`** on `contract_management.html` opens the read-only shipments modal and loads HTML from `GET /contracts/api/shipments/<clin_id>/?mode=detail`. If the CLIN card markup or the JavaScript that rebuilds the card (e.g. `fetchClinDetails`) is refactored, keep the **Shipments** button and its `onclick="openShipmentsModal(...)"` in sync with the server-rendered CLIN card (including `id="cd-shipments-btn"` on the initial SSR button when applicable).
 - **HTMX partial views** (notes, shipments, splits, payment history) return HTML fragments. These views have an implicit contract with the frontend: the element IDs and `hx-target` selectors in templates must match. Changing response structure without updating `hx-target` references breaks the UI silently.
 - **`contract_base.html`** (inferred from `contracts/templates/contracts/`) may serve as a base template for other templates in this app. Changing its block structure requires updating all child templates.
@@ -516,7 +509,6 @@ Partner Commission Reconciliation matching normalizes contract numbers using `st
 **After view changes:**
 - Manually verify the contract management page (`/<pk>/`) loads for a real contract
 - Verify the CLIN create form submits without errors and the CLIN detail page loads (Transactions modal for field edits)
-- Open folder tracking view and verify the stack displays correctly
 - If you changed an API view, test the HTMX interaction in the browser (notes add/delete, shipment add/edit, split operations)
 
 **After form changes:**
@@ -526,7 +518,6 @@ Partner Commission Reconciliation matching normalizes contract numbers using `st
 
 **After export changes:**
 - Download a contract log export (CSV or XLSX) and open it — verify columns match expected headers
-- Download a folder tracking export and check column alignment
 
 **After permissions changes:**
 - Log in as a non-superuser and confirm `/contracts/companies/` and `/contracts/code-tables/` return 403
@@ -574,9 +565,9 @@ Partner Commission Reconciliation matching normalizes contract numbers using `st
 
 3. **Removing `ActiveCompanyQuerysetMixin` from a CBV.** Will serve all companies' data to any logged-in user. This is a multi-tenancy data leak.
 
-4. **Changing `FolderTracking.stack` choice values.** These are stored as strings in the database. Changing a value in the choices list does not migrate existing rows. Existing rows will display as unknown/invalid choices.
+4. *(Retired 2026-12-21. Number kept so later footgun numbers stay stable.)*
 
-5. **Changing `STACK_COLORS` in `FolderTracking`.** Stack colors are referenced in the Excel export by name. A rename breaks the export color mapping.
+5. *(Retired 2026-12-21. Number kept so later footgun numbers stay stable.)*
 
 6. **Changing the `Note`/`PaymentHistory` context variable names** in view responses. These are consumed by `notes_list.html` and `payment_history_popup.html` partials, which are included in multiple parent templates. A rename breaks all of them.
 
@@ -639,7 +630,7 @@ Partner Commission Reconciliation matching normalizes contract numbers using `st
 6. **Make minimal, scoped changes.** Avoid touching unrelated code in the same edit.
 7. **Update all coupled files** (model + migration + form + template + admin + exports if relevant).
 8. **Run migrations check:** `python manage.py makemigrations --check`
-9. **Manually verify** the contract management page, CLIN form, and folder tracking load without errors.
+9. **Manually verify** the contract management page and CLIN form load without errors.
 10. **Verify cross-app:** open the `intake` draft queue and `transactions` log to confirm they still function.
 
 ---
@@ -655,7 +646,6 @@ Partner Commission Reconciliation matching normalizes contract numbers using `st
 
 ### Main coupled areas
 - `Contract` ↔ `Clin` ↔ `ClinShipment` ↔ `PaymentHistory` (financial chain)
-- `FolderTracking` ↔ `FolderStack` ↔ Excel export ↔ stack color constants
 - `Note`/`Reminder` ↔ generic ContentType ↔ `notes_list.html` partial
 - `ClinForm.clean()` ↔ `item_value`/`quote_value` auto-calculation
 - `CompanyForm.save()` ↔ `UserCompanyMembership` sync
@@ -676,7 +666,6 @@ Partner Commission Reconciliation matching normalizes contract numbers using `st
 
 ### Riskiest edit types
 - Renaming `Contract`/`Clin` fields (breaks `transactions` signals, `intake` finalize mapping, exports)
-- Changing `FolderTracking.stack` choice values (stranded DB data)
 - Weakening or removing `ActiveCompanyQuerysetMixin` (data leak)
 - Using `queryset.update()` on `Contract`/`Clin` (skips audit trail)
 - Changing `ClinForm.clean()` without understanding auto-calculated financial fields

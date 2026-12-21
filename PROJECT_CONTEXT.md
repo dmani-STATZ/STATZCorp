@@ -32,9 +32,9 @@ Multi-app Django monolith. All apps share one process, one database, one auth la
 **Critical note:** Completely decoupled from domain models. Only touchpoint is the header logo 7-click trigger script in `base_template.html`.
 
 ### `contracts` — Core Contract Workspace
-**Purpose:** Full contract lifecycle — headers, CLINs, notes, reminders, payments, shipments, folder tracking, SharePoint links, and exports.
+**Purpose:** Full contract lifecycle — headers, CLINs, notes, reminders, payments, shipments, SharePoint links, and exports.
 
-**Owns:** `Contract`, `Clin`, `Company`, `PaymentHistory`, `Note`, `Reminder`, `ClinShipment`, `ContractSplit`, `FolderTracking`, `FolderStack`, `GovAction`, `AcknowledgementLetter`, `IdiqContract`, `IdiqContractDetails`, `Buyer`, `ContractType`, `ClinType`, `SpecialPaymentTerms`, `SalesClass`, `DfasPaymentNotice`
+**Owns:** `Contract`, `Clin`, `Company`, `PaymentHistory`, `Note`, `Reminder`, `ClinShipment`, `ContractSplit`, `GovAction`, `AcknowledgementLetter`, `IdiqContract`, `IdiqContractDetails`, `Buyer`, `ContractType`, `ClinType`, `SpecialPaymentTerms`, `SalesClass`, `DfasPaymentNotice`
 
 **Consumes from other apps:**
 - `products.Nsn` — FK on `Clin`
@@ -459,7 +459,7 @@ File format and validation rules are in `release_notes/README-rn.md`.
 | Model | Owned by | FK'd / used by |
 |---|---|---|
 | `Company` | `contracts` | `Contract`, `Clin`, `UserCompanyMembership`, all company-scoped models |
-| `Contract` | `contracts` | `Clin`, `ContractSplit`, `Note`, `PaymentHistory`, `FolderTracking` |
+| `Contract` | `contracts` | `Clin`, `ContractSplit`, `Note`, `PaymentHistory` |
 | `Clin` | `contracts` | `ClinShipment`, `Note`, `PaymentHistory`, `ClinAcknowledgment` |
 | `Supplier` | `suppliers` | `Clin` FK, `Contact`, `SupplierDocument`, `SupplierNSNCapability`; tracked by `transactions` |
 | `Nsn` | `products` | `Clin` FK, `SupplierNSNCapability`, `IdiqContractDetails`; table name `contracts_nsn` |

@@ -67,7 +67,6 @@ Reminders can be standalone or tied to a Note (and thus indirectly to a contract
 
 - **Acknowledgement letters**: Per CLIN; create/edit letter; generate/view doc.
 - **Shipments**: Per CLIN (ClinShipment); create/update/delete via API; displayed in CLIN detail/partials.
-- **Folder tracking**: Contracts can be placed in “stacks” with status (COS, PACK, PROCESS, W4QAR, etc.); add/close/toggle highlight; search contracts; export.
 - **IDIQ**: IDIQ contracts and details (NSN/supplier); separate detail/update/create/delete views.
 - **Companies**: CRUD for companies (superuser); used for multi-tenant filtering.
 - **Contacts / Addresses**: Stored in contracts app; list/detail/create/update/delete and address selector; used by suppliers and elsewhere.
@@ -81,11 +80,10 @@ Reminders can be standalone or tied to a Note (and thus indirectly to a contract
 - **Metric detail**: Date range and metric (e.g. contracts due, new contracts); list of contracts and export.
 - **Contract Log**: `/contracts/log/` — List of CLINs (paginated) with filters/search; shows contract and CLIN info, splits (PPI/STATZ), acknowledgment; export to CSV/Excel and export-time estimate.
 - **Contract search**: `/contracts/search/` — Autocomplete search by contract number or PO; supports `status` param (open/closed/both). Used by dashboard and contract-details jump modal.
-- **Folder tracking**: Dedicated view with contract search and stack management.
 - **Finance audit**: Finance audit view by contract.
 - **Supplier views**: List, search, detail with contracts and CLINs.
 
-So “viewing” is spread across: dashboard, contract management page, CLIN detail, contract log, folder tracking, finance audit, and supplier detail.
+So “viewing” is spread across: dashboard, contract management page, CLIN detail, contract log, finance audit, and supplier detail.
 
 ---
 
@@ -107,10 +105,10 @@ So there is a mix of full-page forms, modals, and API-driven updates; no single 
 
 ## 5. Technical Structure (Brief)
 
-- **Models**: `contracts/models.py` — Contract, Clin, Note, Reminder, PaymentHistory, ClinShipment, ContractSplit, FolderTracking, FolderStack, AcknowledgementLetter, ClinAcknowledgment, GovAction, Address, Company, plus code tables and IDIQ.
-- **Views**: Modular under `contracts/views/` (contract_views, clin_views, note_views, reminder_views, finance_views, payment_history_views, api_views, dashboard_views, contract_log_views, folder_tracking_views, etc.).
+- **Models**: `contracts/models.py` — Contract, Clin, Note, Reminder, PaymentHistory, ClinShipment, ContractSplit, AcknowledgementLetter, ClinAcknowledgment, GovAction, Address, Company, plus code tables and IDIQ.
+- **Views**: Modular under `contracts/views/` (contract_views, clin_views, note_views, reminder_views, finance_views, payment_history_views, api_views, dashboard_views, contract_log_views, etc.).
 - **Forms**: `contracts/forms.py` — ClinForm, NoteForm, ReminderForm, `ContractCloseForm`, `ContractCancelForm`, `IdiqContractForm`, and others; BaseFormMixin for styling. (Contract header create/edit: `processing.forms.ProcessContractForm`.)
-- **URLs**: `contracts/urls.py` — Many named routes for dashboard, CRUD, APIs, reminders, notes, folder tracking, IDIQ, companies, code tables.
+- **URLs**: `contracts/urls.py` — Many named routes for dashboard, CRUD, APIs, reminders, notes, IDIQ, companies, code tables.
 - **Templates**: `contracts/templates/contracts/` — contract_management.html (main hub), contract_detail, clin_detail, clin_form, partials (notes_list, note_modal, clin_shipments, contract_splits, payment_history_popup), includes (modals, menu items), and feature-specific templates.
 - **Frontend**: Bootstrap; AJAX for notes, payment history, toggles, and some dropdowns; modals for notes and payment history.
 
@@ -127,11 +125,11 @@ So there is a mix of full-page forms, modals, and API-driven updates; no single 
 
 ## 7. Gaps and Friction (Observations for Discussion)
 
-- **Many entry points**: Contract vs CLIN vs dashboard vs log vs folder tracking — “where do I do X?” can be unclear.
+- **Many entry points**: Contract vs CLIN vs dashboard vs log — “where do I do X?” can be unclear.
 - **Notes**: Edit redirects to contract management by object_id; combined contract+CLIN notes only on contract management with a selected CLIN.
 - **Values**: Contract/CLIN value updates are tied to Payment History; no single “edit value” flow for all fields.
 - **Mixed UX**: Some full-page forms, some modals, some API-only; inconsistent “quick edit” behavior.
-- **Viewing**: Key data is spread across dashboard, contract management, CLIN detail, contract log, and folder tracking; no one “contract + CLINs + notes + financials” view.
+- **Viewing**: Key data is spread across dashboard, contract management, CLIN detail, and contract log; no one “contract + CLINs + notes + financials” view.
 
 ---
 
@@ -271,8 +269,8 @@ So migration is already in place (weekly sync). The blocker to adoption is **UX 
 
 ### Find contract / fewer clicks
 
-- [x] **Search by last 4 of contract number** — Implemented: `contract_number__icontains` already matches substrings; typing last 4 digits (e.g. 1295) finds the contract. Placeholder/hint text updated to mention "last 4 digits" on dashboard, contract search modal, folder tracking, contract log, and finance audit.
-- [x] **Search filter: Open / Closed / Both** — Implemented: Contract Dashboard search has Open/Closed/Both radio buttons (Both default); folder tracking search modal same; contract_search API supports status param; company-scoped.
+- [x] **Search by last 4 of contract number** — Implemented: `contract_number__icontains` already matches substrings; typing last 4 digits (e.g. 1295) finds the contract. Placeholder/hint text updated to mention "last 4 digits" on dashboard, contract search modal, contract log, and finance audit.
+- [x] **Search filter: Open / Closed / Both** — Implemented: Contract Dashboard search has Open/Closed/Both radio buttons (Both default); contract_search API supports status param; company-scoped.
 - [x] **Jump to contract from contract details** — Implemented: "Contract Search" button next to "Back to Dashboard" opens modal with search box, Open/Closed/Both radios, autofill; select a contract → navigate to it; Cancel closes modal.
 - [ ] **Contract page = everything at fingertips** — Opening a contract should show key info and latest notes without extra clicks (DLA/DCMA call scenario). Reduced padding/margins on contract details page to fit more information.
 - [ ] **Reduce clicks on one pilot task** — Pick one task (e.g. "find contract + see latest notes"), count clicks in new app, reduce until it matches or beats old app; then have user retry.
@@ -372,7 +370,7 @@ The old system presents **one main screen** with everything a user needs for con
 ### 11.2 Update Plan (Phased)
 
 **Phase 1 — Quick wins**
-1. **Search Open/Closed/Both** — DONE. Dashboard and folder tracking search; contract_search API supports status.
+1. **Search Open/Closed/Both** — DONE. Dashboard search; contract_search API supports status.
 2. **CLIN row due date** — DONE. CLIN table shows Quoted Due Date (supplier_due_date).
 3. **Notes layout** — DONE. Tabbed: Contract tab + one tab per CLIN.
 4. **Link CLIN to supplier** — DONE. Supplier name links to suppliers app detail page.

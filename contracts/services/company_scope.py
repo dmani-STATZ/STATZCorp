@@ -33,7 +33,6 @@ COMPANY_PATHS = {
     "contracts.ContractLevelCharge": "contract__company",
     "contracts.AcknowledgementLetter": "clin__contract__company",
     "contracts.ClinAcknowledgment": "clin__contract__company",
-    "contracts.FolderTracking": "contract__company",
     "contracts.Note": "company",
     "contracts.NoteActivity": "note__company",
     "contracts.Reminder": "company",
