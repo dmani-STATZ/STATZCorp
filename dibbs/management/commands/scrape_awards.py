@@ -13,6 +13,7 @@ from django.utils import timezone
 from mailer.services.graph_mail import send_mail_via_graph
 from dibbs.models import AwardImportBatch
 from dibbs.services.awards_file_importer import import_aw_records
+from dibbs.services.awards_portal import NO_FILE, portal_awards_for_date, portal_config
 from dibbs.services.dibbs_awards_scraper import (
     ENGINE_PLAYWRIGHT,
     fetch_available_dates_http,
@@ -52,6 +53,9 @@ _MAX_SCRAPE_RETRIES = len(_SCRAPE_BACKOFF_SECONDS)
 # Abort remaining queue after this many consecutive failed dates (systemic fault).
 MAX_CONSECUTIVE_FAILURES = 3
 
+# Days to look for on the awards portal when www.dibbs can't list its dates.
+PORTAL_DAYS = 14
+
 # Playwright/Chromium network error prefixes that are worth retrying.
 # Parse errors, 404s, and assertion failures are NOT retryable.
 _RETRYABLE_ERROR_FRAGMENTS = (
@@ -66,6 +70,9 @@ _RETRYABLE_ERROR_FRAGMENTS = (
 
 
 class Command(BaseCommand):
+    # True once this run reads the awards portal instead of www.dibbs.
+    _use_portal = False
+
     help = (
         "DIBBS awards reconciliation: inventory dates, sync MISSING batches, scrape queue, "
         "expiry notification. Use --date for a single date without reconciliation, or --dry-run."
@@ -163,6 +170,11 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}
             action="store_true",
             help="Run reconciliation and show what would be scraped, without scraping.",
         )
+        parser.add_argument(
+            "--portal",
+            action="store_true",
+            help="Read AW files from the awards portal (AWARDS_PORTAL_URL) instead of DIBBS.",
+        )
 
     def _cleanup_stuck_batches(self) -> None:
         n = self._fail_stuck_in_progress_batches()
@@ -176,6 +188,14 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}
         self._activity("Command started.")
         self._activity(f"Scraper engine: {scraper_engine()}.")
         dry_run = options.get("dry_run", False)
+        if options.get("portal"):
+            if portal_config() is None:
+                self._exit_with_failure(
+                    "awards portal is not set up",
+                    "--portal needs AWARDS_PORTAL_URL (https) and AWARDS_PORTAL_KEY.",
+                )
+            self._use_portal = True
+            self._activity("--portal: reading AW files from the awards portal, not DIBBS.")
 
         with self._run_lock() as acquired:
             if not acquired:
@@ -195,7 +215,10 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}
 
             # Final phase: competitor 1155 entity extraction (new + historical backlog).
             # Skipped on --dry-run. Fault-isolated — never fails the scrape job.
-            if not dry_run:
+            # Needs www.dibbs, so it waits for a run that can reach it.
+            if self._use_portal:
+                self._activity("Competitor entity extraction skipped (awards portal run).")
+            elif not dry_run:
                 self._run_competitor_entity_extraction()
 
         self._activity("Command finished.")
@@ -332,10 +355,14 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}
         Fetch inventory oldest-first, retrying transient DIBBS failures with the
         shared backoff. HTTP by default; Playwright when AWARDS_SCRAPER_ENGINE=playwright.
         """
+        if self._use_portal:
+            return self._portal_dates()
         if scraper_engine() == ENGINE_PLAYWRIGHT:
             return self._fetch_available_dates_playwright()
 
-        for attempt in range(1, _MAX_SCRAPE_RETRIES + 2):
+        # With a backup source there is no point waiting out every retry.
+        max_retries = 1 if portal_config() else _MAX_SCRAPE_RETRIES
+        for attempt in range(1, max_retries + 2):
             try:
                 self._activity("Phase 1: inventory — fetching AwdDates.aspx over HTTP.")
                 dates = fetch_available_dates_http()
@@ -343,12 +370,25 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}
                 return dates
             except DibbsTransientError as exc:
                 error = str(exc)
-                if attempt > _MAX_SCRAPE_RETRIES:
+                if attempt > max_retries:
+                    if portal_config():
+                        self._activity(
+                            "WARNING: www.dibbs unreachable. Using the awards portal instead. "
+                            f"Last error: {error[:200]}"
+                        )
+                        self._use_portal = True
+                        return self._portal_dates()
                     self._exit_with_failure(
                         f"DIBBS unreachable during inventory after {attempt} attempts",
                         f"Phase 1 failed before any batch changes. Last error: {error[:500]}",
                     )
                 self._wait_for_retry("Phase 1 inventory", attempt, error)
+
+    @staticmethod
+    def _portal_dates() -> list[date]:
+        """The last PORTAL_DAYS finished days, oldest first."""
+        today = dla_today()
+        return [today - timedelta(days=n) for n in range(PORTAL_DAYS, 0, -1)]
 
     def _fetch_available_dates_playwright(self) -> list[date]:
         """
@@ -522,7 +562,9 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}
             if ok:
                 consecutive_failures = 0
             else:
-                consecutive_failures += 1
+                # A day with no portal file says nothing about the other days.
+                if not (self._use_portal and (fail_reason or "").startswith(NO_FILE)):
+                    consecutive_failures += 1
                 failed_dates.append(
                     (
                         batch.scrape_date,
@@ -551,15 +593,16 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}
                         f"{remaining} remaining date(s) left untouched.",
                     )
 
-            if idx < len(queue) - 1:
+            if idx < len(queue) - 1 and not self._use_portal:
                 self._activity("Sleeping 30s before next scrape to avoid DIBBS rate limiting.")
                 time.sleep(30)
 
-        self._revisit_recent_success_dates(
-            eligible_dates=dates_to_sync,
-            scraped_this_run={b.scrape_date for b in queue},
-            pause_first=bool(queue),
-        )
+        if not self._use_portal:
+            self._revisit_recent_success_dates(
+                eligible_dates=dates_to_sync,
+                scraped_this_run={b.scrape_date for b in queue},
+                pause_first=bool(queue),
+            )
 
         self._check_and_notify_expiring_dates()
 
@@ -693,7 +736,10 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}
             sys.stdout.flush()
 
         try:
-            result = scrape_awards_for_date(
+            fetch_awards = (
+                portal_awards_for_date if self._use_portal else scrape_awards_for_date
+            )
+            result = fetch_awards(
                 award_date=batch.scrape_date,
                 batch_id=batch.pk,
                 on_page_complete=on_page_complete,

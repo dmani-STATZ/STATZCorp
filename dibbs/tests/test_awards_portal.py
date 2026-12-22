@@ -1,0 +1,154 @@
+"""Awards portal: the backup AW source for scrape_awards."""
+
+import hashlib
+from datetime import date, timedelta
+from io import StringIO
+from unittest.mock import MagicMock, patch
+
+import requests
+from django.test import SimpleTestCase, TestCase
+
+from dibbs.management.commands import scrape_awards as command
+from dibbs.models import AwardImportBatch
+from dibbs.services import awards_portal as portal
+from dibbs.services.awards_file_importer import _parse_price
+from dibbs.services.dibbs_webforms import (
+    TRANSIENT_PREFIX,
+    DibbsLayoutError,
+    DibbsTransientError,
+)
+
+DAY = date(2026, 12, 21)
+ENV = {"AWARDS_PORTAL_URL": "https://portal.example/api/aw/", "AWARDS_PORTAL_KEY": "k"}
+HEAD = (
+    "Row_Num,Award_Basic_Number,Delivery_Order_Number,Delivery_Order_Counter,"
+    "Last_Mod_Posting_Date,Awardee_CAGE_Code,Total_Contract_Price,Award_Date,Posted_Date,"
+    "NSN_Part_Number,Nomenclature,Purchase_Request,Solicitation"
+)
+ROW = '{n},SP330024D0007,SP330027F015{n},145,,4M3N6,$11 383.40,12-21-2026,12-21-2026,8115N1,BOX 20"X4",70195,'
+
+
+def aw_file(*rows, generated="2026-12-22 09:00:25", head=HEAD):
+    top = ["# DIBBS Awards Export", f"# Generated  : {generated}", "#"]
+    return "\n".join([*top, head, *rows]).encode()
+
+
+GOOD = aw_file(ROW.format(n=1), ROW.format(n=2))
+
+
+def reply(body=GOOD, status=200, sha=None):
+    r = MagicMock(status_code=status, content=body)
+    r.headers = {"X-Content-SHA256": sha or hashlib.sha256(body).hexdigest()}
+    return r
+
+
+class ParseTests(SimpleTestCase):
+    def test_reads_rows(self):
+        rows = portal.parse_portal_file(GOOD, DAY)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["Nomenclature"], 'BOX 20"X4"')
+        self.assertEqual(str(_parse_price(rows[0]["Total_Contract_Price"])), "11383.40")
+
+    def test_day_with_no_awards(self):
+        self.assertEqual(portal.parse_portal_file(aw_file(), DAY), [])
+
+    def test_refuses_incomplete_files(self):
+        for body in (
+            aw_file(ROW.format(n=1), generated="2026-12-21 17:00:00"),
+            aw_file(ROW.format(n=1), ROW.format(n=3)),
+            aw_file("1,SP330024D0007"),
+            aw_file(ROW.format(n=1).replace("12-21-2026,8115", "12-20-2026,8115")),
+            aw_file(head="Row_Num,Award_Basic_Number"),
+            b"<html>Just a moment...</html>",
+            b"",
+        ):
+            with self.subTest(body=body[-60:]), self.assertRaises(DibbsLayoutError):
+                portal.parse_portal_file(body, DAY)
+
+
+@patch.dict("os.environ", ENV)
+class DownloadTests(SimpleTestCase):
+    def test_sends_key(self):
+        with patch.object(portal.requests, "get", return_value=reply()) as get:
+            self.assertEqual(portal._download(DAY), GOOD)
+        self.assertEqual(get.call_args.args[0], "https://portal.example/api/aw/261221")
+        self.assertEqual(get.call_args.kwargs["headers"], {"Authorization": "Bearer k"})
+
+    def test_retryable_and_permanent_errors(self):
+        no_sha = reply()
+        no_sha.headers = {}
+        for answer, error in (
+            (requests.ConnectionError("down"), DibbsTransientError),
+            (reply(status=502), DibbsTransientError),
+            (reply(sha="0" * 64), DibbsTransientError),
+            (reply(status=403), DibbsLayoutError),
+            (reply(status=404), DibbsLayoutError),
+            (no_sha, DibbsLayoutError),
+        ):
+            with patch.object(portal.requests, "get", side_effect=[answer]), \
+                    self.assertRaises(error):
+                portal._download(DAY)
+
+    def test_http_address_is_not_accepted(self):
+        with patch.dict("os.environ", {"AWARDS_PORTAL_URL": "http://portal.example"}):
+            self.assertIsNone(portal.portal_config())
+
+
+class CommandTests(TestCase):
+    def setUp(self):
+        self.cmd = command.Command(stdout=StringIO(), stderr=StringIO())
+        self.sleep = self.enterContext(patch.object(command.time, "sleep"))
+        self.enterContext(patch.object(command, "dla_today", return_value=date(2026, 12, 22)))
+        self.www = self.enterContext(patch.object(
+            command, "fetch_available_dates_http",
+            side_effect=DibbsTransientError("ConnectTimeout"),
+        ))
+        self.competitor = self.enterContext(
+            patch.object(command.Command, "_run_competitor_entity_extraction"))
+        self.enterContext(patch.object(command.Command, "_check_and_notify_expiring_dates"))
+        self.enterContext(patch("intake.services.queue_we_won_drafts.queue_we_won_drafts"))
+        self.records = self.enterContext(patch.object(
+            command, "import_aw_records",
+            return_value={"created_count": 2, "faux_created_count": 0,
+                          "mod_created_count": 0, "mod_skipped_count": 0},
+        ))
+
+    def test_www_down_uses_portal(self):
+        def get(url, **kwargs):
+            return reply() if url.endswith("/261221") else reply(status=404)
+
+        with patch.dict("os.environ", ENV), \
+                patch.object(portal.requests, "get", side_effect=get), \
+                patch.object(self.cmd, "_exit_with_failure") as failed:
+            self.cmd.handle()
+        self.assertEqual(self.www.call_count, 2)
+        batches = dict(AwardImportBatch.objects.values_list("scrape_date", "scrape_status"))
+        self.assertEqual(len(batches), command.PORTAL_DAYS)
+        # 13 days without a file must not trip the breaker before the good one.
+        self.assertEqual(batches[DAY], AwardImportBatch.SCRAPE_SUCCESS)
+        self.assertEqual(batches[DAY - timedelta(days=1)], AwardImportBatch.SCRAPE_FAILED)
+        self.assertEqual(len(self.records.call_args.args[0]), 2)
+        failed.assert_called_once()
+        self.competitor.assert_not_called()
+
+    def test_without_portal_www_down_still_fails(self):
+        with patch.dict("os.environ", {"AWARDS_PORTAL_URL": "", "AWARDS_PORTAL_KEY": ""}), \
+                patch.object(self.cmd, "_send_job_failure_email"), \
+                self.assertRaises(SystemExit):
+            self.cmd.handle()
+        self.assertEqual(self.www.call_count, 4)
+        self.assertFalse(AwardImportBatch.objects.exists())
+
+    def test_portal_flag_with_date(self):
+        with patch.dict("os.environ", ENV), \
+                patch.object(portal.requests, "get", return_value=reply()):
+            self.cmd.handle(portal=True, date="2026-12-21")
+        self.www.assert_not_called()
+        batch = AwardImportBatch.objects.get()
+        self.assertEqual(batch.scrape_status, AwardImportBatch.SCRAPE_SUCCESS)
+        self.assertEqual(batch.expected_rows, 2)
+
+    def test_portal_errors_follow_retry_rules(self):
+        self.assertTrue(self.cmd._is_retryable_error(str(DibbsTransientError("x"))))
+        self.assertTrue(str(DibbsTransientError("x")).startswith(TRANSIENT_PREFIX))
+        self.assertFalse(self.cmd._is_retryable_error(f"{portal.NO_FILE} for {DAY}."))

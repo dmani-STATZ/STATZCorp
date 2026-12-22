@@ -60,6 +60,10 @@ table keyed to the solicitation/line.
 - `scrape_awards` runs under SQL Server app lock `statz_scrape_awards`; any new
   entry path into the command's batch writes must run inside `_run_lock()`.
   Revisits (`revisit=True`) must never reset counters or change `scrape_status`.
+- **Awards portal** (`awards_portal.py`): backup source used only when www.dibbs
+  can't be reached. Off unless `AWARDS_PORTAL_URL` and `AWARDS_PORTAL_KEY` are set;
+  never log the key. Keep every completeness check in `parse_portal_file` / `_download`:
+  that data goes straight into the awards tables. Portal rows have no PDF links.
 - `AWARDS_SCRAPER_ENGINE=playwright` is a temporary rollback. Remove the
   Playwright awards path (`_scrape_awards_for_date_playwright`,
   `_fetch_available_dates_playwright`, `parse_awards_table`,

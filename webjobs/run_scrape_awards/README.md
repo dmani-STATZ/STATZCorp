@@ -29,6 +29,12 @@ other DIBBS code (`dibbs_pdf`) uses it.
   SUCCESS. A failed revisit is logged as `failed (status kept SUCCESS)` and
   does not fail the job.
 
+## Awards portal (backup source)
+Set App Service settings `AWARDS_PORTAL_URL` (https, no trailing date) and
+`AWARDS_PORTAL_KEY` to let the job read finished AW files from the portal when
+www.dibbs can't be reached. Leave either unset to turn it off. Test one day with
+`python manage.py scrape_awards --portal --date 2026-12-21`.
+
 ## Azure Deployment Instructions
 1. Zip ONLY the `run.sh` file (not the folder, just the file):
    - On Windows: right-click run.sh → Send to → Compressed folder

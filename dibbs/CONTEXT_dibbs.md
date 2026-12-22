@@ -103,6 +103,13 @@ the backwards `...`. A date whose grid says `Record Found: 0` is SUCCESS with 0
 rows. `AWARDS_SCRAPER_ENGINE=playwright` (App Service setting) switches back to
 the old Chromium scraper — rollback only, to be deleted once HTTP has run clean.
 
+**Awards portal (backup):** with `AWARDS_PORTAL_URL` + `AWARDS_PORTAL_KEY` set, if
+www.dibbs is still unreachable after one retry, `scrape_awards` reads finished AW files
+from `{AWARDS_PORTAL_URL}/{YYMMDD}` (Bearer key, `X-Content-SHA256` required) for the
+last 14 days plus any other non-SUCCESS date. Files made on or before their own date are
+refused. The revisit and competitor extraction are skipped on those runs. `--portal`
+forces it (works with `--date`).
+
 **Run lock:** `scrape_awards` holds SQL Server app lock `statz_scrape_awards`
 (`sp_getapplock`, session-owned) for the whole run. A second run logs "Another
 scrape_awards run is active" and exits 0 with no changes and no alert. Holding

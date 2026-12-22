@@ -1,0 +1,150 @@
+"""
+Backup source for ``scrape_awards`` when www.dibbs can't be reached: finished
+daily AW files published by an outside collector.
+
+Off unless both App Service settings are present:
+  AWARDS_PORTAL_URL  https base; the file for a day is ``{base}/{YYMMDD}``
+  AWARDS_PORTAL_KEY  sent as ``Authorization: Bearer <key>``
+
+The response must be the plain AW text with an ``X-Content-SHA256`` header. These
+rows go straight into the awards tables, so anything incomplete is refused.
+
+No ORM here. Error classes are shared with the scraper, so retry rules match.
+"""
+
+import csv
+import hashlib
+import io
+import os
+import re
+from collections.abc import Callable
+from datetime import date, datetime
+from typing import Any
+
+import requests
+
+from dibbs.services.dibbs_awards_scraper import COLUMNS
+from dibbs.services.dibbs_webforms import (
+    DibbsLayoutError,
+    DibbsScrapeError,
+    DibbsTransientError,
+)
+
+TIMEOUT = 60
+NO_FILE = "No AW file on the awards portal"
+
+
+def portal_config() -> tuple[str, str] | None:
+    """(base URL, key), or None when the portal is not set up."""
+    base = os.environ.get("AWARDS_PORTAL_URL", "").strip().rstrip("/")
+    key = os.environ.get("AWARDS_PORTAL_KEY", "").strip()
+    if not key or not base.lower().startswith("https://"):
+        return None
+    return base, key
+
+
+def parse_portal_file(body: bytes, day: date) -> list[dict[str, str]]:
+    """AW text to the record dicts ``import_aw_records`` takes. Raises if incomplete."""
+    lines = body.decode("utf-8", errors="replace").splitlines()
+    generated = next(
+        (m for m in (re.match(r"#\s*Generated\s*:\s*(\d{4}-\d\d-\d\d)", ln) for ln in lines) if m),
+        None,
+    )
+    if not generated:
+        raise DibbsLayoutError(f"AW file for {day} has no Generated line.")
+    if datetime.strptime(generated.group(1), "%Y-%m-%d").date() <= day:
+        raise DibbsLayoutError(
+            f"AW file for {day} was made before the day was over; it may be missing awards."
+        )
+
+    data = [ln for ln in lines if ln.strip() and not ln.startswith("#")]
+    reader = csv.DictReader(
+        io.StringIO("\n".join(data)), quoting=csv.QUOTE_NONE, escapechar="\\"
+    )
+    missing = [c for c in COLUMNS if c not in (reader.fieldnames or [])]
+    if missing:
+        raise DibbsLayoutError(f"AW file for {day} is missing column(s): {', '.join(missing)}.")
+
+    rows = list(reader)
+    posted = day.strftime("%m-%d-%Y")
+    for number, row in enumerate(rows, start=1):
+        if None in row or None in row.values():
+            raise DibbsLayoutError(f"AW file for {day}: wrong number of columns on row {number}.")
+        if row["Row_Num"].strip() != str(number):
+            raise DibbsLayoutError(f"AW file for {day}: row numbers skip at row {number}.")
+        if row["Posted_Date"].strip() != posted:
+            raise DibbsLayoutError(
+                f"AW file for {day}: row {number} was posted {row['Posted_Date']}."
+            )
+    return rows
+
+
+def _download(day: date) -> bytes:
+    config = portal_config()
+    if config is None:
+        raise DibbsLayoutError("AWARDS_PORTAL_URL (https) and AWARDS_PORTAL_KEY are not set.")
+    base, key = config
+    try:
+        response = requests.get(
+            f"{base}/{day:%y%m%d}",
+            headers={"Authorization": f"Bearer {key}"},
+            timeout=TIMEOUT,
+            allow_redirects=False,
+        )
+    except (
+        requests.ConnectionError,
+        requests.Timeout,
+        requests.exceptions.ChunkedEncodingError,
+    ) as exc:
+        raise DibbsTransientError(f"Awards portal: {type(exc).__name__}: {exc}") from exc
+
+    status = response.status_code
+    if status == 404:
+        raise DibbsLayoutError(f"{NO_FILE} for {day}.")
+    if status >= 500:
+        raise DibbsTransientError(f"Awards portal returned HTTP {status}.")
+    if status != 200:
+        raise DibbsLayoutError(
+            f"Awards portal returned HTTP {status} (wrong key, or a bot check in the way?)."
+        )
+    expected = response.headers.get("X-Content-SHA256", "").strip().lower()
+    if not expected:
+        raise DibbsLayoutError("Awards portal sent no X-Content-SHA256 header.")
+    if hashlib.sha256(response.content).hexdigest() != expected:
+        raise DibbsTransientError(f"AW file for {day} does not match its checksum.")
+    return response.content
+
+
+def portal_awards_for_date(
+    award_date: date,
+    batch_id: int,
+    on_page_complete: Callable[[list[dict[str, str]], int, int], None],
+    activity_log: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Drop-in for ``scrape_awards_for_date``: same arguments and result keys."""
+    result: dict[str, Any] = {
+        "success": False,
+        "raw_expected_rows": 0,
+        "expected_rows": 0,
+        "actual_rows": 0,
+        "pages_scraped": 0,
+        "is_truncated": False,
+        "error": None,
+    }
+    try:
+        rows = parse_portal_file(_download(award_date), award_date)
+    except DibbsScrapeError as exc:
+        result["error"] = str(exc)
+        return result
+    if activity_log:
+        activity_log(f"Awards portal: {len(rows)} row(s) for {award_date}.")
+    if rows:
+        on_page_complete(rows, 1, 1)
+    result.update(
+        success=True,
+        raw_expected_rows=len(rows),
+        expected_rows=len(rows),
+        actual_rows=len(rows),
+        pages_scraped=1,
+    )
+    return result
