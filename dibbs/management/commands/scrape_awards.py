@@ -192,7 +192,7 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M UTC')}
             if portal_config() is None:
                 self._exit_with_failure(
                     "awards portal is not set up",
-                    "--portal needs AWARDS_PORTAL_URL (https) and AWARDS_PORTAL_KEY.",
+                    "--portal needs AWARDS_PORTAL_URL (https), AWARDS_PORTAL_KEY and AWARDS_PORTAL_SECRET.",
                 )
             self._use_portal = True
             self._activity("--portal: reading AW files from the awards portal, not DIBBS.")

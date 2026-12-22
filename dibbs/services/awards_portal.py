@@ -2,12 +2,13 @@
 Backup source for ``scrape_awards`` when www.dibbs can't be reached: finished
 daily AW files published by an outside collector.
 
-Off unless both App Service settings are present:
-  AWARDS_PORTAL_URL  https base; the file for a day is ``{base}/{YYMMDD}``
-  AWARDS_PORTAL_KEY  sent as ``Authorization: Bearer <key>``
+Off unless all three App Service settings are present:
+  AWARDS_PORTAL_URL     https address; a day's file is ``{url}?date=YYYY-MM-DD``
+  AWARDS_PORTAL_KEY     HTTP Basic user name
+  AWARDS_PORTAL_SECRET  HTTP Basic password
 
-The response must be the plain AW text with an ``X-Content-SHA256`` header. These
-rows go straight into the awards tables, so anything incomplete is refused.
+The response must be the plain AW text (``X-Content-SHA256`` is checked if sent).
+These rows go straight into the awards tables, so anything incomplete is refused.
 
 No ORM here. Error classes are shared with the scraper, so retry rules match.
 """
@@ -34,13 +35,14 @@ TIMEOUT = 60
 NO_FILE = "No AW file on the awards portal"
 
 
-def portal_config() -> tuple[str, str] | None:
-    """(base URL, key), or None when the portal is not set up."""
-    base = os.environ.get("AWARDS_PORTAL_URL", "").strip().rstrip("/")
+def portal_config() -> tuple[str, str, str] | None:
+    """(URL, key, secret), or None when the portal is not set up."""
+    url = os.environ.get("AWARDS_PORTAL_URL", "").strip().rstrip("/")
     key = os.environ.get("AWARDS_PORTAL_KEY", "").strip()
-    if not key or not base.lower().startswith("https://"):
+    secret = os.environ.get("AWARDS_PORTAL_SECRET", "").strip()
+    if not key or not secret or not url.lower().startswith("https://"):
         return None
-    return base, key
+    return url, key, secret
 
 
 def parse_portal_file(body: bytes, day: date) -> list[dict[str, str]]:
@@ -57,6 +59,13 @@ def parse_portal_file(body: bytes, day: date) -> list[dict[str, str]]:
             f"AW file for {day} was made before the day was over; it may be missing awards."
         )
 
+    # A file with no rows has no Posted_Date to check, so check the header too.
+    posted = day.strftime("%m-%d-%Y")
+    for ln in lines:
+        header = re.match(r"#\s*Award Date\s*:\s*(\S+)", ln)
+        if header and header.group(1) != posted:
+            raise DibbsLayoutError(f"Asked for {day}, got the AW file for {header.group(1)}.")
+
     data = [ln for ln in lines if ln.strip() and not ln.startswith("#")]
     reader = csv.DictReader(
         io.StringIO("\n".join(data)), quoting=csv.QUOTE_NONE, escapechar="\\"
@@ -66,7 +75,6 @@ def parse_portal_file(body: bytes, day: date) -> list[dict[str, str]]:
         raise DibbsLayoutError(f"AW file for {day} is missing column(s): {', '.join(missing)}.")
 
     rows = list(reader)
-    posted = day.strftime("%m-%d-%Y")
     for number, row in enumerate(rows, start=1):
         if None in row or None in row.values():
             raise DibbsLayoutError(f"AW file for {day}: wrong number of columns on row {number}.")
@@ -82,12 +90,15 @@ def parse_portal_file(body: bytes, day: date) -> list[dict[str, str]]:
 def _download(day: date) -> bytes:
     config = portal_config()
     if config is None:
-        raise DibbsLayoutError("AWARDS_PORTAL_URL (https) and AWARDS_PORTAL_KEY are not set.")
-    base, key = config
+        raise DibbsLayoutError(
+            "AWARDS_PORTAL_URL (https), AWARDS_PORTAL_KEY and AWARDS_PORTAL_SECRET are not all set."
+        )
+    url, key, secret = config
     try:
         response = requests.get(
-            f"{base}/{day:%y%m%d}",
-            headers={"Authorization": f"Bearer {key}"},
+            url,
+            params={"date": day.isoformat()},
+            auth=(key, secret),
             timeout=TIMEOUT,
             allow_redirects=False,
         )
@@ -105,12 +116,10 @@ def _download(day: date) -> bytes:
         raise DibbsTransientError(f"Awards portal returned HTTP {status}.")
     if status != 200:
         raise DibbsLayoutError(
-            f"Awards portal returned HTTP {status} (wrong key, or a bot check in the way?)."
+            f"Awards portal returned HTTP {status} (wrong key or secret, or a bot check in the way?)."
         )
     expected = response.headers.get("X-Content-SHA256", "").strip().lower()
-    if not expected:
-        raise DibbsLayoutError("Awards portal sent no X-Content-SHA256 header.")
-    if hashlib.sha256(response.content).hexdigest() != expected:
+    if expected and hashlib.sha256(response.content).hexdigest() != expected:
         raise DibbsTransientError(f"AW file for {day} does not match its checksum.")
     return response.content
 

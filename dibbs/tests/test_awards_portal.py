@@ -19,7 +19,11 @@ from dibbs.services.dibbs_webforms import (
 )
 
 DAY = date(2026, 12, 21)
-ENV = {"AWARDS_PORTAL_URL": "https://portal.example/api/aw/", "AWARDS_PORTAL_KEY": "k"}
+ENV = {
+    "AWARDS_PORTAL_URL": "https://portal.example/api/aw",
+    "AWARDS_PORTAL_KEY": "k",
+    "AWARDS_PORTAL_SECRET": "s",
+}
 HEAD = (
     "Row_Num,Award_Basic_Number,Delivery_Order_Number,Delivery_Order_Counter,"
     "Last_Mod_Posting_Date,Awardee_CAGE_Code,Total_Contract_Price,Award_Date,Posted_Date,"
@@ -28,8 +32,10 @@ HEAD = (
 ROW = '{n},SP330024D0007,SP330027F015{n},145,,4M3N6,$11 383.40,12-21-2026,12-21-2026,8115N1,BOX 20"X4",70195,'
 
 
-def aw_file(*rows, generated="2026-12-22 09:00:25", head=HEAD):
-    top = ["# DIBBS Awards Export", f"# Generated  : {generated}", "#"]
+def aw_file(*rows, generated="2026-12-22 09:00:25", head=HEAD, day="12-21-2026"):
+    top = [
+        "# DIBBS Awards Export", f"# Award Date : {day}", f"# Generated  : {generated}", "#",
+    ]
     return "\n".join([*top, head, *rows]).encode()
 
 
@@ -59,6 +65,7 @@ class ParseTests(SimpleTestCase):
             aw_file("1,SP330024D0007"),
             aw_file(ROW.format(n=1).replace("12-21-2026,8115", "12-20-2026,8115")),
             aw_file(head="Row_Num,Award_Basic_Number"),
+            aw_file(day="12-20-2026"),
             b"<html>Just a moment...</html>",
             b"",
         ):
@@ -68,30 +75,35 @@ class ParseTests(SimpleTestCase):
 
 @patch.dict("os.environ", ENV)
 class DownloadTests(SimpleTestCase):
-    def test_sends_key(self):
+    def test_sends_key_and_secret(self):
         with patch.object(portal.requests, "get", return_value=reply()) as get:
             self.assertEqual(portal._download(DAY), GOOD)
-        self.assertEqual(get.call_args.args[0], "https://portal.example/api/aw/261221")
-        self.assertEqual(get.call_args.kwargs["headers"], {"Authorization": "Bearer k"})
+        self.assertEqual(get.call_args.args[0], "https://portal.example/api/aw")
+        self.assertEqual(get.call_args.kwargs["params"], {"date": "2026-12-21"})
+        self.assertEqual(get.call_args.kwargs["auth"], ("k", "s"))
 
-    def test_retryable_and_permanent_errors(self):
+    def test_checksum_is_optional(self):
         no_sha = reply()
         no_sha.headers = {}
+        with patch.object(portal.requests, "get", return_value=no_sha):
+            self.assertEqual(portal._download(DAY), GOOD)
+
+    def test_retryable_and_permanent_errors(self):
         for answer, error in (
             (requests.ConnectionError("down"), DibbsTransientError),
             (reply(status=502), DibbsTransientError),
             (reply(sha="0" * 64), DibbsTransientError),
             (reply(status=403), DibbsLayoutError),
             (reply(status=404), DibbsLayoutError),
-            (no_sha, DibbsLayoutError),
         ):
             with patch.object(portal.requests, "get", side_effect=[answer]), \
                     self.assertRaises(error):
                 portal._download(DAY)
 
-    def test_http_address_is_not_accepted(self):
-        with patch.dict("os.environ", {"AWARDS_PORTAL_URL": "http://portal.example"}):
-            self.assertIsNone(portal.portal_config())
+    def test_partial_or_http_setup_is_off(self):
+        for change in ({"AWARDS_PORTAL_URL": "http://portal.example"}, {"AWARDS_PORTAL_SECRET": ""}):
+            with patch.dict("os.environ", change):
+                self.assertIsNone(portal.portal_config())
 
 
 class CommandTests(TestCase):
@@ -114,8 +126,8 @@ class CommandTests(TestCase):
         ))
 
     def test_www_down_uses_portal(self):
-        def get(url, **kwargs):
-            return reply() if url.endswith("/261221") else reply(status=404)
+        def get(url, params, **kwargs):
+            return reply() if params["date"] == "2026-12-21" else reply(status=404)
 
         with patch.dict("os.environ", ENV), \
                 patch.object(portal.requests, "get", side_effect=get), \

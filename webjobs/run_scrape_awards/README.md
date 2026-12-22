@@ -30,9 +30,9 @@ other DIBBS code (`dibbs_pdf`) uses it.
   does not fail the job.
 
 ## Awards portal (backup source)
-Set App Service settings `AWARDS_PORTAL_URL` (https, no trailing date) and
-`AWARDS_PORTAL_KEY` to let the job read finished AW files from the portal when
-www.dibbs can't be reached. Leave either unset to turn it off. Test one day with
+Set App Service settings `AWARDS_PORTAL_URL` (https, no date), `AWARDS_PORTAL_KEY`
+and `AWARDS_PORTAL_SECRET` to let the job read finished AW files from the portal when
+www.dibbs can't be reached. Leave any of them unset to turn it off. Test one day with
 `python manage.py scrape_awards --portal --date 2026-12-21`.
 
 ## Azure Deployment Instructions
