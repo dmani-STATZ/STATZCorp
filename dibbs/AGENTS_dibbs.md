@@ -43,8 +43,9 @@ table keyed to the solicitation/line.
   when it can't read the count, never return 0 (0 stamps the date as empty and it is
   never imported). dibbs2 returns the DoD warning as a 200 HTML page, so download
   through `_download`, which checks for it. www.dibbs can be unreachable from Azure
-  while dibbs2 works, so discovery falls back to `probe_dibbs2_hrefs` (predictable
-  file names); keep Loop A and the CA harvest free of any other www dependency. `auto_import_dibbs` sets stdout to line
+  while dibbs2 works, so discovery falls back to `recent_archive_hrefs` (predictable
+  file names, no requests). Only request days that are missing, with a pause between
+  them: dibbs2 resets the connection after a couple dozen quick requests; keep Loop A and the CA harvest free of any other www dependency. `auto_import_dibbs` sets stdout to line
   buffering and logs at least every 30s in waits, downloads and imports; keep that, or
   the WebJob log looks frozen.
 - **Awards scraper (`scrape_awards`):** HTTP engine in `dibbs_webforms.py` +

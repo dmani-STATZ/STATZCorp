@@ -81,9 +81,10 @@ harvests CA zips for open set-aside solicitations and parses procurement history
 packaging inline. Zero-record dates get an empty `ImportBatch`
 (`imported_by='auto_import_dibbs:empty'`), but only when DIBBS actually reports 0; an
 unreadable count is a failed date (alerted, retried next run). All downloads are plain
-HTTP. If www.dibbs is unreachable after one retry, dates are found by
-checking dibbs2 for each of the last 31 days' files (no count check, no empty stamps).
-Count checks, the dibbs2 check, IN/BQ and CA zips each get up to four attempts for
+HTTP. If www.dibbs is unreachable after one retry, each day
+in the last 14 without an ImportBatch is requested from dibbs2, 30 s apart (404 = nothing
+posted; no count check, no empty stamp). Loop A stops after 2 days in a row can't be
+downloaded. Count checks, IN/BQ and CA zips each get up to four attempts for
 transient failures (waits 90 / 180 / 360 s, `dibbs_fetch.call_with_retries`). The CA
 harvest stops after 2 dates in a row fail to download.
 

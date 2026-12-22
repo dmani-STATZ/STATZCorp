@@ -5,7 +5,7 @@ import shutil
 import tempfile
 import time
 import zipfile
-from datetime import date
+from datetime import date, timedelta
 from io import StringIO
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 import requests
 from django.core.management import call_command
 from django.test import SimpleTestCase, TestCase
+from django.utils import timezone
 
 from dibbs.management.commands.auto_import_dibbs import Command
 from dibbs.models import ImportBatch
@@ -91,9 +92,13 @@ class DownloadTests(SimpleTestCase):
                 self.download(resp)
 
     def test_missing_file_is_permanent(self):
-        with self.assertRaises(fetch.DibbsFetchError) as ctx:
-            self.download(response(status=302, Location="http://x/FileNotFound.aspx"))
-        self.assertFalse(fetch.is_transient(ctx.exception))
+        for resp in (
+            response(status=302, Location="http://x/FileNotFound.aspx"),
+            response(status=404),
+        ):
+            with self.assertRaises(fetch.DibbsFileMissing) as ctx:
+                self.download(resp)
+            self.assertFalse(fetch.is_transient(ctx.exception))
 
     def test_archive_files_extracted(self):
         buf = io.BytesIO()
@@ -142,27 +147,20 @@ class ProgressTests(SimpleTestCase):
 
 
 class Dibbs2FallbackTests(SimpleTestCase):
-    def test_probe_lists_only_posted_days(self):
-        def get(url, **kwargs):
-            if "/in261220" in url:
-                return response(status=404)
-            if "/in261219" in url:
-                return response(status=302, Location="http://x/FileNotFound.aspx")
-            if "/in261218" in url:
-                return response(Content_Length="0")
-            return response(b"x", Content_Length="1")
+    def test_links_are_built_without_requests(self):
+        with patch.object(requests.Session, "request") as request:
+            result = fetch.recent_archive_hrefs(date(2026, 12, 22))
+        request.assert_not_called()
+        self.assertEqual(len(result), fetch.RECENT_DAYS)
+        self.assertEqual(result["261221"], fetch.archive_hrefs(DAY))
+        self.assertNotIn("261222", result)
 
-        s = session_returning()
-        s.get.side_effect = get
+    def test_missing_bq_is_a_failure_not_an_empty_day(self):
+        s = session_returning(response(b"IN"), response(status=404))
         with patch.object(fetch, "_make_dibbs2_requests_session", return_value=s), \
-                patch.object(fetch, "PROBE_DAYS", 4), patch.object(fetch.time, "sleep"):
-            result = fetch.probe_dibbs2_hrefs(DAY)
-        self.assertEqual(result, {"261221": fetch.archive_hrefs(DAY)})
-
-    def test_consent_page_is_not_a_missing_day(self):
-        s = session_returning(response(b"<html>", Content_Type="text/html"))
-        with self.assertRaises(fetch.DibbsFetchTransientError):
-            fetch._file_exists(s, "https://x/in")
+                self.assertRaises(fetch.DibbsFetchError) as ctx:
+            fetch.fetch_dibbs_archive_files(DAY, hrefs=HREFS["261221"])
+        self.assertNotIsInstance(ctx.exception, fetch.DibbsFileMissing)
 
     def test_fetch_button_uses_file_names_when_www_is_down(self):
         with patch.object(fetch, "_make_www_session", side_effect=RESET):
@@ -214,35 +212,60 @@ class AutoImportCommandTests(TestCase):
         self.assertEqual(ImportBatch.objects.get().imported_by, "auto_import_dibbs:empty")
         alert.assert_not_called()
 
-    def test_www_down_imports_from_dibbs2(self):
-        tmp = tempfile.mkdtemp()
-        paths = {k: str(Path(tmp) / k) for k in ("in_path", "bq_path", "as_path")}
-        for path in paths.values():
-            Path(path).write_text("x")
+    def run_with_www_down(self, archive):
         out = StringIO()
-        with patch.object(fetch, "_make_www_session", side_effect=RESET) as www, \
-                patch.object(fetch, "probe_dibbs2_hrefs", return_value=HREFS), \
+        module = "dibbs.management.commands.auto_import_dibbs"
+        with patch.object(fetch, "_make_www_session", side_effect=RESET), \
                 patch.object(fetch.time, "sleep"), \
-                patch.object(fetch, "fetch_dibbs_archive_files",
-                             return_value={"tmp_dir": tmp, **paths}) as archive, \
+                patch(f"{module}.timezone.localdate", return_value=date(2026, 12, 22)), \
+                patch.object(fetch, "fetch_dibbs_archive_files", side_effect=archive) as get, \
                 patch("dibbs.services.importer.run_import", return_value={}) as run_import, \
-                patch.object(Command, "_sleep_with_progress"), \
+                patch.object(Command, "_sleep_with_progress") as pause, \
                 patch.object(Command, "_send_alert") as alert:
             call_command("auto_import_dibbs", stdout=out)
-        self.assertEqual(www.call_count, 2)
-        self.assertEqual(archive.call_args.kwargs["hrefs"], HREFS["261221"])
+        days = [c.kwargs["target_date"] for c in get.call_args_list]
+        return out.getvalue(), days, run_import, pause, alert
+
+    def test_www_down_requests_only_missing_days(self):
+        for n in range(4, 15):
+            ImportBatch.objects.create(
+                import_date=date(2026, 12, 22) - timedelta(days=n), imported_at=timezone.now()
+            )
+
+        def archive(target_date, hrefs):
+            if target_date.weekday() >= 5:
+                raise fetch.DibbsFileMissing("in: not available on DIBBS.")
+            tmp = tempfile.mkdtemp()
+            paths = {k: str(Path(tmp) / k) for k in ("in_path", "bq_path", "as_path")}
+            for path in paths.values():
+                Path(path).write_text("x")
+            return {"tmp_dir": tmp, **paths}
+
+        out, days, run_import, pause, alert = self.run_with_www_down(archive)
+        self.assertEqual(days, [date(2026, 12, 19), date(2026, 12, 20), DAY])
         run_import.assert_called_once()
         alert.assert_not_called()
-        self.assertIn("Loop A 1/1 date(s) imported, 0 failed", out.getvalue())
+        self.assertEqual(ImportBatch.objects.count(), 11)  # weekend not stamped empty
+        self.assertEqual([c.args[0] for c in pause.call_args_list], [30, 30, 120])
+        self.assertIn("Loop A 1/1 date(s) imported, 0 failed", out)
 
-    def test_both_hosts_down_alerts(self):
-        with patch.object(fetch, "_make_www_session", side_effect=RESET), \
-                patch.object(fetch, "probe_dibbs2_hrefs", side_effect=RESET), \
-                patch.object(fetch.time, "sleep"), \
-                patch.object(Command, "_send_alert") as alert:
-            call_command("auto_import_dibbs", stdout=StringIO())
-        alert.assert_called_once()
+    def test_both_hosts_down_stops_after_two_days_and_alerts(self):
+        def archive(target_date, hrefs):
+            raise RESET
+
+        out, days, run_import, _, alert = self.run_with_www_down(archive)
+        self.assertEqual(len(set(days)), 2)
+        run_import.assert_not_called()
+        self.assertIn("still missing", str(alert.call_args))
         self.assertFalse(ImportBatch.objects.exists())
+
+    def test_no_files_for_many_weekdays_alerts(self):
+        def archive(target_date, hrefs):
+            raise fetch.DibbsFileMissing("x")
+
+        _, days, _, _, alert = self.run_with_www_down(archive)
+        self.assertEqual(len(days), 14)
+        self.assertIn("No files found", str(alert.call_args))
 
     def test_download_retried_then_imported(self):
         tmp = tempfile.mkdtemp()

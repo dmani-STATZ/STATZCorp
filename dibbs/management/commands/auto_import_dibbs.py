@@ -15,7 +15,7 @@ import threading
 import time
 import zipfile
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from django.conf import settings
@@ -30,6 +30,11 @@ PROGRESS_SECONDS = 30
 DISCOVERY_WAITS = (90,)
 # Each failure has already used up its retries, so stop hammering a dead dibbs2.
 MAX_CONSECUTIVE_CA_FAILURES = 2
+MAX_CONSECUTIVE_IMPORT_FAILURES = 2
+# When www.dibbs is down: how far back to look, and the pause between days so dibbs2
+# doesn't reset the connection.
+FALLBACK_IMPORT_DAYS = 14
+FALLBACK_PAUSE_SECONDS = 30
 
 
 class Command(BaseCommand):
@@ -58,12 +63,13 @@ class Command(BaseCommand):
 
         from dibbs.services.dibbs_fetch import (
             DibbsFetchError,
+            DibbsFileMissing,
             _make_www_session,
             _scrape_rfq_hrefs,
             call_with_retries,
             fetch_dibbs_archive_files,
             is_transient,
-            probe_dibbs2_hrefs,
+            recent_archive_hrefs,
         )
         from dibbs.models import ImportBatch, Solicitation
         from dibbs.services.importer import run_import, purge_expired_pdf_blobs
@@ -105,25 +111,21 @@ class Command(BaseCommand):
                 logger.warning("auto_import_dibbs: RFQDates unreachable: %s", e)
                 self.stdout.write(
                     self.style.WARNING(
-                        f"www.dibbs unreachable ({type(e).__name__}). Looking for "
-                        "files directly on dibbs2 instead..."
+                        f"www.dibbs unreachable ({type(e).__name__}). Getting "
+                        "missing days directly from dibbs2 instead."
                     )
                 )
                 session = None  # no www: skip the record-count checks
-                available = call_with_retries(
-                    lambda: probe_dibbs2_hrefs(
-                        timezone.localdate(), log=self.stdout.write
-                    ),
-                    label="dibbs2 file check",
-                    log=self.stdout.write,
-                )
+                available = recent_archive_hrefs(timezone.localdate())
         except Exception as e:
             logger.exception("auto_import_dibbs: RFQDates scrape failed")
             self._send_alert([("discovery", str(e))])
             self.stdout.write(self.style.ERROR(f"FAILED: could not scrape RFQDates: {e}"))
             return
 
-        self.stdout.write(f"DIBBS has {len(available)} available date tags.")
+        if session is not None:
+            self.stdout.write(f"DIBBS has {len(available)} available date tags.")
+        oldest_fallback = timezone.localdate() - timedelta(days=FALLBACK_IMPORT_DAYS)
 
         imported_dates = set(
             ImportBatch.objects.values_list("import_date", flat=True).distinct()
@@ -148,6 +150,10 @@ class Command(BaseCommand):
                 except ValueError:
                     continue
                 if d in imported_dates:
+                    continue
+                if session is None:
+                    if d >= oldest_fallback:
+                        work_list.append((d, tag, hrefs))
                     continue
 
                 self.stdout.write(f"  {d}: checking record count...")
@@ -192,7 +198,19 @@ class Command(BaseCommand):
         else:
             self.stdout.write("Loop A: all DIBBS dates already have an ImportBatch.")
 
-        for import_date, tag, hrefs in work_list:
+        n_imported = 0
+        not_posted = []
+        consecutive_failures = 0
+        for idx, (import_date, tag, hrefs) in enumerate(work_list):
+            if consecutive_failures >= MAX_CONSECUTIVE_IMPORT_FAILURES:
+                left = ", ".join(str(d) for d, _, _ in work_list[idx:])
+                self.stdout.write(
+                    self.style.ERROR(f"  Loop A: dibbs2 unreachable, not trying {left}.")
+                )
+                failures.append(("not tried", f"dibbs2 unreachable; still missing {left}"))
+                break
+            if session is None and idx:
+                self._sleep_with_progress(FALLBACK_PAUSE_SECONDS, "  Pausing before next day")
             self.stdout.write(f"  Loop A — {import_date} (tag {tag})...")
             tmp_dir = None
             try:
@@ -216,19 +234,35 @@ class Command(BaseCommand):
                 ) as af, self._heartbeat(f"  {import_date}: still importing"):
                     summary = run_import(inf, bf, af, imported_by="auto_import_dibbs")
 
+                n_imported += 1
+                consecutive_failures = 0
                 sol_count = summary.get("solicitation_count", 0)
                 self.stdout.write(
                     self.style.SUCCESS(
                         f"  {import_date}: imported — {sol_count} solicitations"
                     )
                 )
+            except DibbsFileMissing as e:
+                consecutive_failures = 0
+                if session is None:
+                    # Weekend, holiday, or not posted yet. Not stamped, so it is
+                    # looked for again next run.
+                    self.stdout.write(f"  {import_date}: nothing posted on dibbs2.")
+                    not_posted.append(import_date)
+                else:
+                    self.stdout.write(
+                        self.style.ERROR(f"  {import_date}: FETCH FAILED — {e}")
+                    )
+                    failures.append((import_date, f"DibbsFetchError: {e}"))
             except DibbsFetchError as e:
+                consecutive_failures = consecutive_failures + 1 if is_transient(e) else 0
                 logger.error("auto_import_dibbs fetch failed for %s: %s", import_date, e)
                 self.stdout.write(
                     self.style.ERROR(f"  {import_date}: FETCH FAILED — {e}")
                 )
                 failures.append((import_date, f"DibbsFetchError: {e}"))
             except Exception as e:
+                consecutive_failures = consecutive_failures + 1 if is_transient(e) else 0
                 logger.exception("auto_import_dibbs import failed for %s", import_date)
                 self.stdout.write(
                     self.style.ERROR(f"  {import_date}: IMPORT FAILED — {e}")
@@ -237,6 +271,12 @@ class Command(BaseCommand):
             finally:
                 if tmp_dir:
                     shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        # A holiday is normal; several weekdays and no files at all is not.
+        if not n_imported and sum(d.weekday() < 5 for d in not_posted) >= 3:
+            failures.append(
+                ("dibbs2", f"No files found for any of: {', '.join(map(str, not_posted))}")
+            )
 
         # PDF blob retention
         blob_purged = purge_expired_pdf_blobs()
@@ -262,9 +302,8 @@ class Command(BaseCommand):
         if failures:
             self._send_alert(failures)
 
-        ok = len(work_list) - (len(failures) - n_unchecked)
         self.stdout.write(
-            f"auto_import_dibbs complete: Loop A {ok}/{len(work_list)} date(s) imported, "
+            f"auto_import_dibbs complete: Loop A {n_imported}/{len(work_list) - len(not_posted)} date(s) imported, "
             f"{len(failures)} failed."
         )
 

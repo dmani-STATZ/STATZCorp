@@ -37,6 +37,6 @@ Graph mail to AWARDS_ALERT_EMAIL. The manual import button remains available
 as a fallback for any dates that need re-import.
 
 ## When www.dibbs is unreachable
-After one retry the job looks for the last 31 days' files directly on
-`dibbs2.bsm.dla.mil` and carries on. `scrape_awards` has no such fallback: award
+After one retry the job requests any day missing from the last 14 directly from
+`dibbs2.bsm.dla.mil`, 30 seconds apart. `scrape_awards` has no such fallback: award
 pages are only on www.

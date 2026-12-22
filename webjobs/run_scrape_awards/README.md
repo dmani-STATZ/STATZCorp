@@ -43,8 +43,9 @@ www.dibbs can't be reached. Leave any of them unset to turn it off. Test one day
 3. Name: scrape-dibbs-awards
 4. File Upload: upload the zip file
 5. Type: Triggered
-6. Triggers (CRON): 0 0 9 * * *   ← runs at 9:00 AM UTC daily
-   (Adjust UTC offset for your timezone — 9 AM UTC = 4 AM Eastern / 3 AM Central)
+6. Triggers (CRON): 0 0 10 * * *   ← runs at 10:00 AM UTC daily
+   (10 AM UTC = 4 AM CST / 5 AM CDT. Keep it at least an hour after the awards portal's
+   own collector, which starts at 9 AM UTC and takes several minutes.)
 7. Click OK
 
 ## Manual Run

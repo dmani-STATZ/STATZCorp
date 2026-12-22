@@ -6,8 +6,9 @@ Phase 1: Discovery (www.dibbs.bsm.dla.mil)
   and CA (.zip) hrefs per date.
 
   Fallback: www is sometimes unreachable from Azure while dibbs2 still works.
-  File names are predictable, so ``probe_dibbs2_hrefs`` finds the dates by asking
-  dibbs2 for each day's files.
+  File names are predictable, so ``recent_archive_hrefs`` builds the links and
+  a day with nothing posted raises ``DibbsFileMissing``. Don't check a month of files
+  up front: dibbs2 resets the connection after a couple dozen quick requests.
 
 Phase 2: Download (dibbs2.bsm.dla.mil)
   Accept the dibbs2 DoD warning (POST VIEWSTATE), then stream the files on that
@@ -47,8 +48,7 @@ DOWNLOAD_TIMEOUT = 120
 RETRY_WAITS = (90, 180, 360)
 PROGRESS_SECONDS = 30
 # RFQDates lists about the last month.
-PROBE_DAYS = 31
-PROBE_DELAY = 0.5
+RECENT_DAYS = 31
 
 _BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -58,6 +58,10 @@ _BROWSER_UA = (
 
 class DibbsFetchError(Exception):
     pass
+
+
+class DibbsFileMissing(DibbsFetchError):
+    """dibbs2 has no such file."""
 
 
 class DibbsFetchTransientError(DibbsFetchError):
@@ -179,44 +183,10 @@ def archive_hrefs(day: date) -> dict[str, str]:
     }
 
 
-def _file_exists(session: requests.Session, url: str) -> bool:
-    """Check headers only; the body is never read."""
-    with session.get(
-        url, stream=True, timeout=DEFAULT_TIMEOUT, allow_redirects=False
-    ) as r:
-        location = r.headers.get("Location", "").lower()
-        if r.status_code == 404 or "filenotfound" in location:
-            return False
-        r.raise_for_status()
-        if r.is_redirect or "html" in r.headers.get("Content-Type", "").lower():
-            raise DibbsFetchTransientError(f"dibbs2 returned a web page for {url}.")
-        return r.headers.get("Content-Length") != "0"
-
-
-def probe_dibbs2_hrefs(
-    today: date, log: Callable[[str], None] | None = None
-) -> dict[str, dict[str, str]]:
-    """Same shape as ``_scrape_rfq_hrefs``, built without touching www.dibbs."""
-    result: dict[str, dict[str, str]] = {}
-    last_log = time.monotonic()
-    with _make_dibbs2_requests_session() as session:
-        for days_ago in range(PROBE_DAYS):
-            day = today - timedelta(days=days_ago)
-            found = {}
-            for kind, url in archive_hrefs(day).items():
-                time.sleep(PROBE_DELAY)
-                if _file_exists(session, url):
-                    found[kind] = url
-                elif kind == "in":
-                    break  # nothing posted that day
-            if found:
-                result[day.strftime("%y%m%d")] = found
-            if log and time.monotonic() - last_log >= PROGRESS_SECONDS:
-                last_log = time.monotonic()
-                log(f"  dibbs2: checked back to {day}, {len(result)} date(s) found")
-    if not result:
-        raise DibbsFetchError(f"No files on dibbs2 for the last {PROBE_DAYS} days.")
-    return result
+def recent_archive_hrefs(today: date) -> dict[str, dict[str, str]]:
+    """Same shape as ``_scrape_rfq_hrefs`` for the days before ``today``. No requests."""
+    days = (today - timedelta(days=n) for n in range(1, RECENT_DAYS + 1))
+    return {day.strftime("%y%m%d"): archive_hrefs(day) for day in days}
 
 
 def _discover_hrefs(target_date: date) -> tuple[str, str]:
@@ -304,13 +274,15 @@ def _download(
         url, stream=True, timeout=DOWNLOAD_TIMEOUT, allow_redirects=False
     ) as r:
         if r.status_code == 404:
-            raise DibbsFetchError(f"{label}: not available on DIBBS.")
+            raise DibbsFileMissing(f"{label}: not available on DIBBS.")
         r.raise_for_status()
         location = r.headers.get("Location", "")
         if 300 <= r.status_code < 400:
             if "dodwarning" in location.lower():
                 raise DibbsFetchTransientError(f"{label}: sent back to the DoD warning page.")
-            raise DibbsFetchError(f"{label}: not available on DIBBS (redirected to {location}).")
+            if "filenotfound" in location.lower():
+                raise DibbsFileMissing(f"{label}: not available on DIBBS.")
+            raise DibbsFetchError(f"{label}: unexpected redirect to {location}.")
         if "html" in r.headers.get("Content-Type", "").lower():
             raise DibbsFetchTransientError(f"{label}: DIBBS returned a web page, not the file.")
 
@@ -369,7 +341,11 @@ def fetch_dibbs_archive_files(
         zip_path = tmp / f"bq{tag}.zip"
         with _make_dibbs2_requests_session() as session:
             _download(session, in_url, in_path)
-            _download(session, zip_url, zip_path)
+            try:
+                _download(session, zip_url, zip_path)
+            except DibbsFileMissing as exc:
+                # Only a missing IN file means nothing was posted that day.
+                raise DibbsFetchError(f"IN file is posted but BQ is not: {exc}") from exc
 
         bq_name = as_name = None
         bq_path = as_path = None
