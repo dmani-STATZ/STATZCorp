@@ -3,6 +3,7 @@
 import io
 import shutil
 import tempfile
+import time
 import zipfile
 from datetime import date
 from io import StringIO
@@ -13,6 +14,7 @@ import requests
 from django.core.management import call_command
 from django.test import SimpleTestCase, TestCase
 
+from dibbs.management.commands.auto_import_dibbs import Command
 from dibbs.models import ImportBatch
 from dibbs.services import dibbs_fetch as fetch
 
@@ -42,7 +44,8 @@ class RetryTests(SimpleTestCase):
         func = MagicMock(side_effect=[RESET, RESET, "ok"])
         with patch.object(fetch.time, "sleep") as sleep:
             self.assertEqual(fetch.call_with_retries(func, label="x"), "ok")
-        self.assertEqual([c.args[0] for c in sleep.call_args_list], [90, 180])
+        self.assertEqual(sum(c.args[0] for c in sleep.call_args_list), 90 + 180)
+        self.assertLessEqual(max(c.args[0] for c in sleep.call_args_list), 30)
 
     def test_gives_up_after_last_wait(self):
         func = MagicMock(side_effect=RESET)
@@ -113,6 +116,61 @@ class DownloadTests(SimpleTestCase):
         self.assertFalse(self.tmp.exists())
 
 
+class ProgressTests(SimpleTestCase):
+    def test_retry_wait_logs_countdown(self):
+        lines = []
+        with patch.object(fetch.time, "sleep"):
+            fetch.call_with_retries(MagicMock(side_effect=[RESET, 1]), label="x", log=lines.append)
+        self.assertEqual(lines[1:], ["x: 60s until retry.", "x: 30s until retry."])
+
+    def test_download_logs_progress(self):
+        lines = []
+        with tempfile.TemporaryDirectory() as tmp, patch.object(fetch, "PROGRESS_SECONDS", 0):
+            fetch._download(
+                session_returning(response(b"x" * 2_000_000, Content_Length="2000000")),
+                "https://x/ca", Path(tmp) / "ca.zip", log=lines.append,
+            )
+        self.assertIn("(2 MB)", lines[0])
+        self.assertIn("2 of 2 MB", lines[-1])
+
+    def test_heartbeat_logs_while_working(self):
+        out = StringIO()
+        with patch("dibbs.management.commands.auto_import_dibbs.PROGRESS_SECONDS", 0.02):
+            with Command(stdout=out)._heartbeat("still importing"):
+                time.sleep(0.2)
+        self.assertIn("still importing (", out.getvalue())
+
+
+class Dibbs2FallbackTests(SimpleTestCase):
+    def test_probe_lists_only_posted_days(self):
+        def get(url, **kwargs):
+            if "/in261220" in url:
+                return response(status=404)
+            if "/in261219" in url:
+                return response(status=302, Location="http://x/FileNotFound.aspx")
+            if "/in261218" in url:
+                return response(Content_Length="0")
+            return response(b"x", Content_Length="1")
+
+        s = session_returning()
+        s.get.side_effect = get
+        with patch.object(fetch, "_make_dibbs2_requests_session", return_value=s), \
+                patch.object(fetch, "PROBE_DAYS", 4), patch.object(fetch.time, "sleep"):
+            result = fetch.probe_dibbs2_hrefs(DAY)
+        self.assertEqual(result, {"261221": fetch.archive_hrefs(DAY)})
+
+    def test_consent_page_is_not_a_missing_day(self):
+        s = session_returning(response(b"<html>", Content_Type="text/html"))
+        with self.assertRaises(fetch.DibbsFetchTransientError):
+            fetch._file_exists(s, "https://x/in")
+
+    def test_fetch_button_uses_file_names_when_www_is_down(self):
+        with patch.object(fetch, "_make_www_session", side_effect=RESET):
+            in_url, bq_url = fetch._discover_hrefs(DAY)
+        self.assertTrue(in_url.endswith("/Downloads/RFQ/Archive/in261221.txt"))
+        self.assertTrue(bq_url.endswith("/Downloads/RFQ/Archive/bq261221.zip"))
+
+
 class SolCountTests(SimpleTestCase):
     def count(self, html):
         return fetch._check_date_sol_count(session_returning(response(html)), DAY)
@@ -155,6 +213,36 @@ class AutoImportCommandTests(TestCase):
             _, alert = self.run_command()
         self.assertEqual(ImportBatch.objects.get().imported_by, "auto_import_dibbs:empty")
         alert.assert_not_called()
+
+    def test_www_down_imports_from_dibbs2(self):
+        tmp = tempfile.mkdtemp()
+        paths = {k: str(Path(tmp) / k) for k in ("in_path", "bq_path", "as_path")}
+        for path in paths.values():
+            Path(path).write_text("x")
+        out = StringIO()
+        with patch.object(fetch, "_make_www_session", side_effect=RESET) as www, \
+                patch.object(fetch, "probe_dibbs2_hrefs", return_value=HREFS), \
+                patch.object(fetch.time, "sleep"), \
+                patch.object(fetch, "fetch_dibbs_archive_files",
+                             return_value={"tmp_dir": tmp, **paths}) as archive, \
+                patch("dibbs.services.importer.run_import", return_value={}) as run_import, \
+                patch.object(Command, "_sleep_with_progress"), \
+                patch.object(Command, "_send_alert") as alert:
+            call_command("auto_import_dibbs", stdout=out)
+        self.assertEqual(www.call_count, 2)
+        self.assertEqual(archive.call_args.kwargs["hrefs"], HREFS["261221"])
+        run_import.assert_called_once()
+        alert.assert_not_called()
+        self.assertIn("Loop A 1/1 date(s) imported, 0 failed", out.getvalue())
+
+    def test_both_hosts_down_alerts(self):
+        with patch.object(fetch, "_make_www_session", side_effect=RESET), \
+                patch.object(fetch, "probe_dibbs2_hrefs", side_effect=RESET), \
+                patch.object(fetch.time, "sleep"), \
+                patch.object(Command, "_send_alert") as alert:
+            call_command("auto_import_dibbs", stdout=StringIO())
+        alert.assert_called_once()
+        self.assertFalse(ImportBatch.objects.exists())
 
     def test_download_retried_then_imported(self):
         tmp = tempfile.mkdtemp()

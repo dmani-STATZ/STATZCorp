@@ -5,6 +5,10 @@ Phase 1: Discovery (www.dibbs.bsm.dla.mil)
   Accept the DoD warning and scrape RFQDates.aspx for IN (.txt), BQ (.zip),
   and CA (.zip) hrefs per date.
 
+  Fallback: www is sometimes unreachable from Azure while dibbs2 still works.
+  File names are predictable, so ``probe_dibbs2_hrefs`` finds the dates by asking
+  dibbs2 for each day's files.
+
 Phase 2: Download (dibbs2.bsm.dla.mil)
   Accept the dibbs2 DoD warning (POST VIEWSTATE), then stream the files on that
   same session. The CA zip contains all solicitation PDFs for the day.
@@ -21,7 +25,7 @@ import tempfile
 import time
 import zipfile
 from collections.abc import Callable, Sequence
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -41,6 +45,10 @@ DEFAULT_TIMEOUT = 30
 DOWNLOAD_TIMEOUT = 120
 # Same backoff as scrape_awards.
 RETRY_WAITS = (90, 180, 360)
+PROGRESS_SECONDS = 30
+# RFQDates lists about the last month.
+PROBE_DAYS = 31
+PROBE_DELAY = 0.5
 
 _BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -93,7 +101,12 @@ def call_with_retries(
                 f"{label}: attempt {attempt}/{len(waits) + 1} in {wait}s after "
                 f"{type(exc).__name__}: {str(exc)[:200]}"
             )
-            time.sleep(wait)
+            while wait:
+                delay = min(PROGRESS_SECONDS, wait)
+                time.sleep(delay)
+                wait -= delay
+                if wait:
+                    log(f"{label}: {wait}s until retry.")
     return func()
 
 
@@ -155,10 +168,67 @@ def _check_date_sol_count(session: requests.Session, target_date: date) -> int:
     return int(digits)
 
 
+def archive_hrefs(day: date) -> dict[str, str]:
+    """The dibbs2 links RFQDates would list for the day."""
+    tag = day.strftime("%y%m%d")
+    base = f"{DIBBS2_MAIN}/Downloads/RFQ/Archive"
+    return {
+        "in": f"{base}/in{tag}.txt",
+        "bq": f"{base}/bq{tag}.zip",
+        "ca": f"{base}/ca{tag}.zip",
+    }
+
+
+def _file_exists(session: requests.Session, url: str) -> bool:
+    """Check headers only; the body is never read."""
+    with session.get(
+        url, stream=True, timeout=DEFAULT_TIMEOUT, allow_redirects=False
+    ) as r:
+        location = r.headers.get("Location", "").lower()
+        if r.status_code == 404 or "filenotfound" in location:
+            return False
+        r.raise_for_status()
+        if r.is_redirect or "html" in r.headers.get("Content-Type", "").lower():
+            raise DibbsFetchTransientError(f"dibbs2 returned a web page for {url}.")
+        return r.headers.get("Content-Length") != "0"
+
+
+def probe_dibbs2_hrefs(
+    today: date, log: Callable[[str], None] | None = None
+) -> dict[str, dict[str, str]]:
+    """Same shape as ``_scrape_rfq_hrefs``, built without touching www.dibbs."""
+    result: dict[str, dict[str, str]] = {}
+    last_log = time.monotonic()
+    with _make_dibbs2_requests_session() as session:
+        for days_ago in range(PROBE_DAYS):
+            day = today - timedelta(days=days_ago)
+            found = {}
+            for kind, url in archive_hrefs(day).items():
+                time.sleep(PROBE_DELAY)
+                if _file_exists(session, url):
+                    found[kind] = url
+                elif kind == "in":
+                    break  # nothing posted that day
+            if found:
+                result[day.strftime("%y%m%d")] = found
+            if log and time.monotonic() - last_log >= PROGRESS_SECONDS:
+                last_log = time.monotonic()
+                log(f"  dibbs2: checked back to {day}, {len(result)} date(s) found")
+    if not result:
+        raise DibbsFetchError(f"No files on dibbs2 for the last {PROBE_DAYS} days.")
+    return result
+
+
 def _discover_hrefs(target_date: date) -> tuple[str, str]:
     tag = target_date.strftime("%y%m%d")
-    s = _make_www_session()
-    page_data = _scrape_rfq_hrefs(s)
+    try:
+        page_data = _scrape_rfq_hrefs(_make_www_session())
+    except Exception as exc:
+        if not is_transient(exc):
+            raise
+        logger.warning("RFQDates unreachable (%s); using dibbs2 file names.", exc)
+        hrefs = archive_hrefs(target_date)
+        return hrefs["in"], hrefs["bq"]
     if tag not in page_data:
         raise DibbsFetchError(
             f"Date {tag} not found on RFQ page. Available: {sorted(page_data.keys())}"
@@ -218,19 +288,23 @@ def _make_dibbs2_requests_session() -> requests.Session:
 
 
 def _download(
-    session: requests.Session, url: str, dest_path: Path, *, progress: bool = False
+    session: requests.Session,
+    url: str,
+    dest_path: Path,
+    *,
+    log: Callable[[str], None] | None = None,
 ) -> None:
     """
     Stream one dibbs2 file to disk. Missing files redirect to FileNotFound.aspx
     and an unaccepted DoD warning comes back as a 200 HTML page, so neither
-    shows up as an HTTP error.
+    shows up as an HTTP error. ``log`` gets a progress line every 30 seconds.
     """
-    from tqdm import tqdm
-
     label = dest_path.name
     with session.get(
         url, stream=True, timeout=DOWNLOAD_TIMEOUT, allow_redirects=False
     ) as r:
+        if r.status_code == 404:
+            raise DibbsFetchError(f"{label}: not available on DIBBS.")
         r.raise_for_status()
         location = r.headers.get("Location", "")
         if 300 <= r.status_code < 400:
@@ -246,18 +320,19 @@ def _download(
                 expected = int(r.headers.get("Content-Length") or 0)
             except ValueError:
                 pass
-        with open(dest_path, "wb") as f, tqdm(
-            total=expected or None,
-            unit="B",
-            unit_scale=True,
-            unit_divisor=1024,
-            desc=label,
-            ncols=80,
-            disable=not progress,
-        ) as bar:
+        of_total = f" of {expected / 1e6:,.0f}" if expected else ""
+        if log:
+            size_note = f" ({expected / 1e6:,.0f} MB)" if expected else ""
+            log(f"    {label}: downloading{size_note}...")
+        done = 0
+        last_log = time.monotonic()
+        with open(dest_path, "wb") as f:
             for chunk in r.iter_content(chunk_size=256 * 1024):
                 f.write(chunk)
-                bar.update(len(chunk))
+                done += len(chunk)
+                if log and time.monotonic() - last_log >= PROGRESS_SECONDS:
+                    last_log = time.monotonic()
+                    log(f"    {label}: {done / 1e6:,.0f}{of_total} MB")
 
     size = dest_path.stat().st_size
     if size == 0:
@@ -271,12 +346,18 @@ def _download(
 # Phase 2: IN + BQ
 # ---------------------------------------------------------------------------
 
-def fetch_dibbs_archive_files(target_date: date) -> dict:
+def fetch_dibbs_archive_files(
+    target_date: date, hrefs: dict[str, str] | None = None
+) -> dict:
     """
     Download IN txt + BQ zip for the given calendar date, extract bq/as txt from the zip.
+    Pass ``hrefs`` when the links are already known, to skip the www lookup.
     One attempt, no sleeping: safe to call from a web request.
     """
-    in_url, zip_url = _discover_hrefs(target_date)
+    if hrefs:
+        in_url, zip_url = hrefs["in"], hrefs["bq"]
+    else:
+        in_url, zip_url = _discover_hrefs(target_date)
     tag = target_date.strftime("%y%m%d")
 
     tmp_dir = tempfile.mkdtemp(prefix="dibbs_fetch_")
@@ -333,7 +414,9 @@ def fetch_dibbs_archive_files(target_date: date) -> dict:
 # CA zip download
 # ---------------------------------------------------------------------------
 
-def fetch_ca_zip(ca_url: str, tag: str) -> Path:
+def fetch_ca_zip(
+    ca_url: str, tag: str, log: Callable[[str], None] | None = None
+) -> Path:
     """
     Download ca{tag}.zip (can exceed 1 GB) to a temp directory. One attempt.
 
@@ -346,7 +429,7 @@ def fetch_ca_zip(ca_url: str, tag: str) -> Path:
     try:
         logger.info("Downloading CA zip: %s -> %s", ca_url, zip_path)
         with _make_dibbs2_requests_session() as session:
-            _download(session, ca_url, zip_path, progress=True)
+            _download(session, ca_url, zip_path, log=log)
     except Exception:
         shutil.rmtree(tmp_dir, ignore_errors=True)
         raise

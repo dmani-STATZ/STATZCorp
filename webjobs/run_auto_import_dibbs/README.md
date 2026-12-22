@@ -35,3 +35,8 @@ record count can't be read is a failure, not an empty day, and is tried again ne
 On any fetch or import failure, a consolidated alert email is sent via
 Graph mail to AWARDS_ALERT_EMAIL. The manual import button remains available
 as a fallback for any dates that need re-import.
+
+## When www.dibbs is unreachable
+After one retry the job looks for the last 31 days' files directly on
+`dibbs2.bsm.dla.mil` and carries on. `scrape_awards` has no such fallback: award
+pages are only on www.

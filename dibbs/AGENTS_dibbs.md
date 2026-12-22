@@ -42,7 +42,11 @@ table keyed to the solicitation/line.
   stay single-attempt (retries sleep for minutes). `_check_date_sol_count` must raise
   when it can't read the count, never return 0 (0 stamps the date as empty and it is
   never imported). dibbs2 returns the DoD warning as a 200 HTML page, so download
-  through `_download`, which checks for it.
+  through `_download`, which checks for it. www.dibbs can be unreachable from Azure
+  while dibbs2 works, so discovery falls back to `probe_dibbs2_hrefs` (predictable
+  file names); keep Loop A and the CA harvest free of any other www dependency. `auto_import_dibbs` sets stdout to line
+  buffering and logs at least every 30s in waits, downloads and imports; keep that, or
+  the WebJob log looks frozen.
 - **Awards scraper (`scrape_awards`):** HTTP engine in `dibbs_webforms.py` +
   `dibbs_awards_scraper._scrape_awards_for_date_http`; one AwdRecs parser,
   `awdrecs_parser.parse_awdrecs_html` (span-ID based). Do not add another

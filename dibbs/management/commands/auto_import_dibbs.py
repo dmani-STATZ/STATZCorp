@@ -11,8 +11,10 @@ import logging
 import os
 import shutil
 import sys
+import threading
 import time
 import zipfile
+from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 
@@ -23,6 +25,9 @@ from django.utils import timezone
 logger = logging.getLogger(__name__)
 
 COOLDOWN_SECONDS = 120
+PROGRESS_SECONDS = 30
+# Short: when www.dibbs stays unreachable, dibbs2 is tried instead.
+DISCOVERY_WAITS = (90,)
 # Each failure has already used up its retries, so stop hammering a dead dibbs2.
 MAX_CONSECUTIVE_CA_FAILURES = 2
 
@@ -46,12 +51,19 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
+        # WebJob stdout is a pipe, so Python holds output back until its buffer
+        # fills and the log looks frozen. Send every line as it is written.
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(line_buffering=True)
+
         from dibbs.services.dibbs_fetch import (
             DibbsFetchError,
             _make_www_session,
             _scrape_rfq_hrefs,
             call_with_retries,
             fetch_dibbs_archive_files,
+            is_transient,
+            probe_dibbs2_hrefs,
         )
         from dibbs.models import ImportBatch, Solicitation
         from dibbs.services.importer import run_import, purge_expired_pdf_blobs
@@ -72,6 +84,7 @@ class Command(BaseCommand):
                 self.style.NOTICE(f"--date mode: Loop A limited to {only_date}.")
             )
 
+        self.stdout.write("Reading available dates from DIBBS...")
         failures = []
 
         def discover():
@@ -79,9 +92,31 @@ class Command(BaseCommand):
             return www, _scrape_rfq_hrefs(www)
 
         try:
-            session, available = call_with_retries(
-                discover, label="RFQDates discovery", log=self.stdout.write
-            )
+            try:
+                session, available = call_with_retries(
+                    discover,
+                    label="RFQDates discovery",
+                    waits=DISCOVERY_WAITS,
+                    log=self.stdout.write,
+                )
+            except Exception as e:
+                if not is_transient(e):
+                    raise
+                logger.warning("auto_import_dibbs: RFQDates unreachable: %s", e)
+                self.stdout.write(
+                    self.style.WARNING(
+                        f"www.dibbs unreachable ({type(e).__name__}). Looking for "
+                        "files directly on dibbs2 instead..."
+                    )
+                )
+                session = None  # no www: skip the record-count checks
+                available = call_with_retries(
+                    lambda: probe_dibbs2_hrefs(
+                        timezone.localdate(), log=self.stdout.write
+                    ),
+                    label="dibbs2 file check",
+                    log=self.stdout.write,
+                )
         except Exception as e:
             logger.exception("auto_import_dibbs: RFQDates scrape failed")
             self._send_alert([("discovery", str(e))])
@@ -115,6 +150,7 @@ class Command(BaseCommand):
                 if d in imported_dates:
                     continue
 
+                self.stdout.write(f"  {d}: checking record count...")
                 sol_count = self._sol_count(session, d, failures)
                 if sol_count is None:
                     continue
@@ -156,12 +192,15 @@ class Command(BaseCommand):
         else:
             self.stdout.write("Loop A: all DIBBS dates already have an ImportBatch.")
 
-        for import_date, tag, _hrefs in work_list:
+        for import_date, tag, hrefs in work_list:
             self.stdout.write(f"  Loop A — {import_date} (tag {tag})...")
             tmp_dir = None
             try:
+                self.stdout.write(f"  {import_date}: downloading IN and BQ files...")
                 result = call_with_retries(
-                    lambda: fetch_dibbs_archive_files(target_date=import_date),
+                    lambda: fetch_dibbs_archive_files(
+                        target_date=import_date, hrefs=hrefs
+                    ),
                     label=f"{import_date} download",
                     log=self.stdout.write,
                 )
@@ -171,9 +210,10 @@ class Command(BaseCommand):
                 bq_path = result["bq_path"]
                 as_path = result["as_path"]
 
+                self.stdout.write(f"  {import_date}: importing into the database...")
                 with open(in_path, "rb") as inf, open(bq_path, "rb") as bf, open(
                     as_path, "rb"
-                ) as af:
+                ) as af, self._heartbeat(f"  {import_date}: still importing"):
                     summary = run_import(inf, bf, af, imported_by="auto_import_dibbs")
 
                 sol_count = summary.get("solicitation_count", 0)
@@ -327,7 +367,7 @@ class Command(BaseCommand):
             # ── Step 1: download zip, blob PDFs ──────────────────────────────
             try:
                 zip_path = call_with_retries(
-                    lambda: fetch_ca_zip(ca_url, tag),
+                    lambda: fetch_ca_zip(ca_url, tag, log=self.stdout.write),
                     label=f"ca{tag}.zip",
                     log=self.stdout.write,
                 )
@@ -480,10 +520,36 @@ class Command(BaseCommand):
 
         return (total_fetched, total_failed, total_parsed)
 
+    @contextmanager
+    def _heartbeat(self, label: str):
+        """Log ``label`` and elapsed time every 30s while the block runs."""
+        done = threading.Event()
+        started = time.monotonic()
+
+        def beat():
+            while not done.wait(PROGRESS_SECONDS):
+                self.stdout.write(f"{label} ({time.monotonic() - started:.0f}s)")
+
+        thread = threading.Thread(target=beat, daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            done.set()
+            thread.join()
+
     def _sleep_with_progress(self, seconds: int, label: str = "Cooling down") -> None:
-        """Display a filling progress bar while sleeping."""
+        """Progress bar in a terminal; a plain line every 30s in a WebJob log."""
         width = 40
         self.stdout.write(f"{label} ({seconds}s)")
+        if not sys.stdout.isatty():
+            while seconds > 0:
+                delay = min(PROGRESS_SECONDS, seconds)
+                time.sleep(delay)
+                seconds -= delay
+                if seconds:
+                    self.stdout.write(f"  {seconds}s left")
+            return
         for i in range(seconds + 1):
             filled = int(width * i / seconds)
             bar = "=" * filled + " " * (width - filled)
@@ -500,6 +566,10 @@ class Command(BaseCommand):
         be read. Never treat unreadable as 0: that stamps the date as empty and it
         is never imported.
         """
+        if session is None:
+            # Found by probing dibbs2, which only lists days with a non-empty file.
+            return 1
+
         from dibbs.services.dibbs_fetch import (
             _check_date_sol_count,
             _make_www_session,
