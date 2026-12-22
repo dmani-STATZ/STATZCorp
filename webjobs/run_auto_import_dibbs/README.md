@@ -9,7 +9,7 @@ Triggered WebJob — runs once daily at 2:00 AM CT.
 CRON expression: `0 0 7 * * *` (7:00 UTC = 2:00 AM CDT / 1:00 AM CST)
 
 Note: awards scraper (scrape_awards) runs at 4:00 AM CT — this job runs first
-to avoid contention on Playwright/Chromium.
+so the two don't hit DIBBS at the same time.
 
 ## Azure Setup
 1. In Azure Portal → App Service → WebJobs → Add:
@@ -25,6 +25,13 @@ to avoid contention on Playwright/Chromium.
 - AWARDS_ALERT_EMAIL — failure alerts go to this address
 
 ## Failure behavior
+DIBBS is read over plain HTTP, not a browser. `run.sh` is unchanged and still installs
+Chromium because `dibbs_pdf` uses it.
+
+Connection errors, timeouts, HTTP 5xx and DoD-warning bounces are retried up to three
+times (after 90, 180, then 360 seconds) before a date counts as failed. A date whose
+record count can't be read is a failure, not an empty day, and is tried again next run.
+
 On any fetch or import failure, a consolidated alert email is sent via
 Graph mail to AWARDS_ALERT_EMAIL. The manual import button remains available
 as a fallback for any dates that need re-import.

@@ -220,7 +220,7 @@ def _default_fetch_date():
 def import_fetch_dibbs(request):
     """
     Fetch IN + BQ+AS from DIBBS for the chosen date (default: yesterday).
-    Discovery on www.dibbs, then Playwright download on dibbs2. Creates ImportJob, redirects to progress.
+    Discovery on www.dibbs, then plain-HTTP download on dibbs2 (single attempt). Creates ImportJob, redirects to progress.
     """
     imported_by = request.user.get_full_name() or request.user.username or ""
     fetch_date_str = request.POST.get("fetch_date", "").strip()

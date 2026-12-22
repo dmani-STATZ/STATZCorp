@@ -37,7 +37,7 @@ spec is archived at `docs/legacy/sales_DIBBS_System_Spec.md`.
 | `models/competitor_*.py` | `CompetitorWatchlist`, `CompetitorAwardParseStatus`, `CompetitorAwardEntity` (`dibbs_competitor_*`) |
 | `services/importer.py` | IN/BQ/AS persistence (`parse_dibbs_files`, `create_import_batch`, `upsert_solicitations`, `upsert_lines_and_sources`, `run_import`, `purge_expired_pdf_blobs`) |
 | `services/parser.py` | Pure IN/BQ/AS file parser |
-| `services/dibbs_fetch.py`, `dibbs_session.py`, `dibbs_pdf.py`, `ca_parser.py` | DIBBS downloads (Playwright + requests), PDF fetch/parse, CA zip procurement history |
+| `services/dibbs_fetch.py`, `dibbs_session.py`, `dibbs_pdf.py`, `ca_parser.py` | DIBBS downloads (`dibbs_fetch`: plain HTTP; `dibbs_pdf`: Playwright), PDF fetch/parse, CA zip procurement history |
 | `services/awards_file_importer.py`, `awards_file_parser.py`, `awdrecs_parser.py`, `dibbs_awards_scraper.py`, `dibbs_webforms.py`, `poll_we_won_today.py` | Award ingestion — all paths stage rows and call `usp_process_award_staging` |
 | `services/contract_mods.py` | DIBBS mod ↔ `contracts.Contract` matching; `mods_for_contract` used by contracts |
 | `services/mod_notifications.py` | New-mod email (Graph, from `GRAPH_MAIL_SENDER_CONTRACT`). Fired by `match_new_mods_after_import` for newly matched mods; one email per contract to `contract.reviewed_by`, else active members of the **"Contract Administrators"** group (seeded by `0005`). `DibbsAwardMod.notified_at` prevents repeats; NULL after a failed send. `rematch_unmatched_mods` does **not** notify. Needs `GRAPH_MAIL_ENABLED`; `APP_BASE_URL` adds the contract link |
@@ -79,7 +79,11 @@ spec is archived at `docs/legacy/sales_DIBBS_System_Spec.md`.
 dates via `run_import()` (fires `import_completed`), purges expired PDF blobs, then
 harvests CA zips for open set-aside solicitations and parses procurement history /
 packaging inline. Zero-record dates get an empty `ImportBatch`
-(`imported_by='auto_import_dibbs:empty'`).
+(`imported_by='auto_import_dibbs:empty'`), but only when DIBBS actually reports 0; an
+unreadable count is a failed date (alerted, retried next run). All downloads are plain
+HTTP. Discovery, count checks, IN/BQ and CA zips each get up to four attempts for
+transient failures (waits 90 / 180 / 360 s, `dibbs_fetch.call_with_retries`). The CA
+harvest stops after 2 dates in a row fail to download.
 
 **Awards:** nightly `manage.py scrape_awards` (run lock → inventory → sync dates as
 `AwardImportBatch(scrape_status=MISSING)` → one session per date, oldest

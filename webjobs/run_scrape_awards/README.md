@@ -16,7 +16,7 @@ WebJob to exit non-zero on its own. Tunables (optional App Service env vars):
 ## Scraper engine
 DIBBS is read over plain HTTP (Web Forms postbacks), not a browser. The
 WebJob and `run.sh` are unchanged: `run.sh` still installs Chromium because
-other DIBBS jobs (`dibbs_fetch`, `dibbs_pdf`) use it.
+other DIBBS code (`dibbs_pdf`) uses it.
 
 - Rollback: set App Service setting `AWARDS_SCRAPER_ENGINE=playwright` to use
   the old Chromium scraper. No redeploy needed. Remove the setting (or set

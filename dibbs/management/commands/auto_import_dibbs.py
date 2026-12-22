@@ -4,7 +4,7 @@
 #   in_file_name, bq_file_name, as_file_name (str paths / names).
 # - ImportBatch: stores import_date (DateField); reconciliation treats any existing row
 #   for a calendar date as "already imported."
-# - Nightly flow: Loop A (IN/BQ/AS import via Playwright), 120s F5 cooldown,
+# - Nightly flow: Loop A (IN/BQ/AS import, plain HTTP), 120s F5 cooldown,
 #   then per-date: download ca zip → blob PDFs → parse inline → wait remainder of
 #   120s cooldown before next zip.
 import logging
@@ -23,6 +23,8 @@ from django.utils import timezone
 logger = logging.getLogger(__name__)
 
 COOLDOWN_SECONDS = 120
+# Each failure has already used up its retries, so stop hammering a dead dibbs2.
+MAX_CONSECUTIVE_CA_FAILURES = 2
 
 
 class Command(BaseCommand):
@@ -46,9 +48,9 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         from dibbs.services.dibbs_fetch import (
             DibbsFetchError,
-            _check_date_sol_count,
             _make_www_session,
             _scrape_rfq_hrefs,
+            call_with_retries,
             fetch_dibbs_archive_files,
         )
         from dibbs.models import ImportBatch, Solicitation
@@ -70,10 +72,16 @@ class Command(BaseCommand):
                 self.style.NOTICE(f"--date mode: Loop A limited to {only_date}.")
             )
 
-        # Discovery (requests only — no Playwright)
+        failures = []
+
+        def discover():
+            www = _make_www_session()
+            return www, _scrape_rfq_hrefs(www)
+
         try:
-            session = _make_www_session()
-            available = _scrape_rfq_hrefs(session)
+            session, available = call_with_retries(
+                discover, label="RFQDates discovery", log=self.stdout.write
+            )
         except Exception as e:
             logger.exception("auto_import_dibbs: RFQDates scrape failed")
             self._send_alert([("discovery", str(e))])
@@ -92,7 +100,7 @@ class Command(BaseCommand):
                 available,
                 imported_dates,
                 only_date,
-                _check_date_sol_count,
+                failures,
                 ImportBatch,
             )
         else:
@@ -107,7 +115,9 @@ class Command(BaseCommand):
                 if d in imported_dates:
                     continue
 
-                sol_count = _check_date_sol_count(session, d)
+                sol_count = self._sol_count(session, d, failures)
+                if sol_count is None:
+                    continue
                 if sol_count == 0:
                     logger.warning(
                         "auto_import_dibbs: %s has 0 records on DIBBS — stamping empty "
@@ -135,13 +145,14 @@ class Command(BaseCommand):
 
             work_list.sort(key=lambda x: x[0])
 
-        failures = []
-
-        # Loop A — IN/BQ/AS import via Playwright
+        # Loop A — IN/BQ/AS import
+        n_unchecked = len(failures)
         if work_list:
             self.stdout.write(
                 f"Loop A: dates to import — {[str(d) for d, _, _ in work_list]}"
             )
+        elif n_unchecked:
+            self.stdout.write("Loop A: nothing to import (see failed dates above).")
         else:
             self.stdout.write("Loop A: all DIBBS dates already have an ImportBatch.")
 
@@ -149,7 +160,11 @@ class Command(BaseCommand):
             self.stdout.write(f"  Loop A — {import_date} (tag {tag})...")
             tmp_dir = None
             try:
-                result = fetch_dibbs_archive_files(target_date=import_date)
+                result = call_with_retries(
+                    lambda: fetch_dibbs_archive_files(target_date=import_date),
+                    label=f"{import_date} download",
+                    log=self.stdout.write,
+                )
                 tmp_dir = result.get("tmp_dir")
 
                 in_path = result["in_path"]
@@ -189,9 +204,8 @@ class Command(BaseCommand):
             self.style.SUCCESS(f"PDF retention: {blob_purged} expired blob(s) purged.")
         )
 
-        # Cooldown before PDF harvest — Loop A just used Playwright against dibbs2.
-        # F5 ASM resets new requests sessions if we hit the warning page too soon
-        # after a Playwright session. Always wait 120s before starting CA zip downloads.
+        # F5 ASM resets new dibbs2 sessions that arrive too soon after the last one.
+        # Always wait 120s before starting CA zip downloads.
         self._sleep_with_progress(COOLDOWN_SECONDS, "Cooling down after Loop A before PDF harvest")
 
         # PDF harvest + inline parse — one ca zip at a time, parse between zips,
@@ -208,7 +222,7 @@ class Command(BaseCommand):
         if failures:
             self._send_alert(failures)
 
-        ok = len(work_list) - len(failures)
+        ok = len(work_list) - (len(failures) - n_unchecked)
         self.stdout.write(
             f"auto_import_dibbs complete: Loop A {ok}/{len(work_list)} date(s) imported, "
             f"{len(failures)} failed."
@@ -218,7 +232,7 @@ class Command(BaseCommand):
         """
         For each distinct import_date among pending set-aside solicitations:
 
-          1. Download ca{tag}.zip (requests only — no Playwright)
+          1. Download ca{tag}.zip (retries transient failures)
           2. Record timestamp immediately after zip is purged
           3. Extract matching PDFs and blob them to the DB
           4. Parse procurement history + packaging inline for those sols
@@ -229,7 +243,12 @@ class Command(BaseCommand):
         Returns (total_fetched, total_failed, total_parsed).
         """
         from dibbs.models import Solicitation
-        from dibbs.services.dibbs_fetch import DibbsFetchError, fetch_ca_zip
+        from dibbs.services.dibbs_fetch import (
+            DibbsFetchError,
+            call_with_retries,
+            fetch_ca_zip,
+            is_transient,
+        )
         from dibbs.services.dibbs_pdf import persist_pdf_procurement_extract
 
         pending_filter = {
@@ -278,6 +297,7 @@ class Command(BaseCommand):
         total_fetched = 0
         total_failed = 0
         total_parsed = 0
+        consecutive_failures = 0
 
         for idx, import_d in enumerate(import_dates):
             tag = import_d.strftime("%y%m%d")
@@ -291,13 +311,27 @@ class Command(BaseCommand):
                 )
                 continue
 
+            if consecutive_failures >= MAX_CONSECUTIVE_CA_FAILURES:
+                self.stdout.write(
+                    self.style.ERROR(
+                        f"PDF harvest: stopping after {consecutive_failures} dates in a "
+                        "row could not be downloaded. The rest will be tried next run."
+                    )
+                )
+                break
+
             zip_path = None
             fetched = failed = parsed = 0
             fetched_sol_numbers: list[str] = []
 
             # ── Step 1: download zip, blob PDFs ──────────────────────────────
             try:
-                zip_path = fetch_ca_zip(ca_url, tag)
+                zip_path = call_with_retries(
+                    lambda: fetch_ca_zip(ca_url, tag),
+                    label=f"ca{tag}.zip",
+                    log=self.stdout.write,
+                )
+                consecutive_failures = 0
                 self.stdout.write(
                     f"  {tag} ({import_d}): downloaded {zip_path.name}"
                 )
@@ -368,12 +402,16 @@ class Command(BaseCommand):
                             bump_failed()
 
             except DibbsFetchError as e:
+                if is_transient(e):
+                    consecutive_failures += 1
                 logger.error("PDF harvest: CA zip fetch failed for %s: %s", tag, e)
                 self.stdout.write(
                     self.style.ERROR(f"  {tag}: CA zip FAILED — {e}")
                 )
                 continue
             except Exception as e:
+                if zip_path is None and is_transient(e):
+                    consecutive_failures += 1
                 logger.exception("PDF harvest: unexpected error for tag %s", tag)
                 self.stdout.write(
                     self.style.ERROR(f"  {tag}: ERROR — {e}")
@@ -456,13 +494,44 @@ class Command(BaseCommand):
         sys.stdout.write("\n")
         sys.stdout.flush()
 
+    def _sol_count(self, session, target_date, failures):
+        """
+        Record count for the date, or None (added to ``failures``) if DIBBS can't
+        be read. Never treat unreadable as 0: that stamps the date as empty and it
+        is never imported.
+        """
+        from dibbs.services.dibbs_fetch import (
+            _check_date_sol_count,
+            _make_www_session,
+            call_with_retries,
+        )
+
+        sessions = iter([session])
+
+        def check():
+            # First attempt reuses the discovery session; retries start clean.
+            www = next(sessions, None) or _make_www_session()
+            return _check_date_sol_count(www, target_date)
+
+        try:
+            return call_with_retries(
+                check, label=f"{target_date} record count", log=self.stdout.write
+            )
+        except Exception as e:
+            logger.exception("auto_import_dibbs: count check failed for %s", target_date)
+            self.stdout.write(
+                self.style.ERROR(f"  {target_date}: COUNT CHECK FAILED — {e}")
+            )
+            failures.append((target_date, f"Record count check failed: {e}"))
+            return None
+
     def _work_list_single_date(
         self,
         session,
         available,
         imported_dates,
         only_date,
-        _check_date_sol_count,
+        failures,
         ImportBatch,
     ):
         tag = None
@@ -492,7 +561,9 @@ class Command(BaseCommand):
             )
             return []
 
-        sol_count = _check_date_sol_count(session, only_date)
+        sol_count = self._sol_count(session, only_date, failures)
+        if sol_count is None:
+            return []
         if sol_count == 0:
             logger.warning(
                 "auto_import_dibbs: %s has 0 records on DIBBS — stamping empty "

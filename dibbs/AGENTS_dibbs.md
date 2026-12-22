@@ -35,8 +35,14 @@ table keyed to the solicitation/line.
 ## 4. Before changing services
 - **No Django ORM inside `with sync_playwright():`** — the mssql driver raises
   `SynchronousOnlyOperation` inside Playwright's loop. Scrapers return plain dicts;
-  persistence happens after the browser closes. (Applies to `dibbs_fetch` /
-  `dibbs_pdf` and the awards scraper's Playwright fallback.)
+  persistence happens after the browser closes. (Applies to `dibbs_pdf`
+  and the awards scraper's Playwright fallback.)
+- **`dibbs_fetch` is plain HTTP, no browser.** Retry only through
+  `call_with_retries`, and only from the command: the `import_fetch_dibbs` view must
+  stay single-attempt (retries sleep for minutes). `_check_date_sol_count` must raise
+  when it can't read the count, never return 0 (0 stamps the date as empty and it is
+  never imported). dibbs2 returns the DoD warning as a 200 HTML page, so download
+  through `_download`, which checks for it.
 - **Awards scraper (`scrape_awards`):** HTTP engine in `dibbs_webforms.py` +
   `dibbs_awards_scraper._scrape_awards_for_date_http`; one AwdRecs parser,
   `awdrecs_parser.parse_awdrecs_html` (span-ID based). Do not add another
@@ -54,8 +60,8 @@ table keyed to the solicitation/line.
   Playwright awards path (`_scrape_awards_for_date_playwright`,
   `_fetch_available_dates_playwright`, `parse_awards_table`,
   `normalize_award_record_for_importer`) once HTTP has run clean in prod.
-  Leave `webjobs/run_scrape_awards/run.sh`'s Chromium install alone; `dibbs_fetch`
-  / `dibbs_pdf` still need it.
+  Leave `webjobs/run_scrape_awards/run.sh`'s Chromium install alone; `dibbs_pdf`
+  still needs it.
 - Award inserts: raw chunked `executemany` into `dibbs_award_staging`, then
   `usp_process_award_staging`. Never `bulk_create` awards (mssql `OUTPUT INSERTED`).
   On proc failure, `awards_file_importer._call_proc` deletes that `stage_id`'s

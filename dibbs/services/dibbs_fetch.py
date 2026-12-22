@@ -1,26 +1,26 @@
 """
-Fetch DIBBS daily files from DLA.
+Fetch DIBBS daily files from DLA. Plain HTTP (requests) throughout, no browser.
 
-Phase 1 — Discovery (requests against www.dibbs.bsm.dla.mil)
+Phase 1: Discovery (www.dibbs.bsm.dla.mil)
   Accept the DoD warning and scrape RFQDates.aspx for IN (.txt), BQ (.zip),
   and CA (.zip) hrefs per date.
 
-Phase 2 — Download (Playwright against dibbs2.bsm.dla.mil)
-  1. Accept the dibbs2 DoD warning via requests (POST VIEWSTATE) — avoids Playwright
-     cold-hitting the warning page and getting fingerprinted/reset by F5 ASM.
-  2. Inject the resulting cookies into a Playwright browser context.
-  3. In that primed context, navigate directly to download URLs.
+Phase 2: Download (dibbs2.bsm.dla.mil)
+  Accept the dibbs2 DoD warning (POST VIEWSTATE), then stream the files on that
+  same session. The CA zip contains all solicitation PDFs for the day.
 
-fetch_ca_zip() — downloads ca{tag}.zip via requests (no Playwright needed).
-  The ca zip contains all solicitation PDFs for the day. Loop B extracts
-  matching PDFs directly from the zip instead of fetching them one-by-one.
+Retries: ``call_with_retries`` retries transient failures only. The functions
+here never sleep unless the caller passes ``retry_waits``: the nightly command
+does, the "fetch from DIBBS" web view must not (it would hang the request).
 
 Returns local paths for the import pipeline. Caller is responsible for cleanup.
 """
 import logging
 import shutil
 import tempfile
+import time
 import zipfile
+from collections.abc import Callable, Sequence
 from datetime import date
 from pathlib import Path
 from urllib.parse import urljoin
@@ -38,7 +38,9 @@ RFQ_DATES_URL = f"{DIBBS_MAIN}/RFQ/RFQDates.aspx?category=recent"
 DIBBS2_WARNING_URL = f"{DIBBS2_MAIN}/dodwarning.aspx?goto=/"
 
 DEFAULT_TIMEOUT = 30
-REQUEST_TIMEOUT_MS = 60_000
+DOWNLOAD_TIMEOUT = 120
+# Same backoff as scrape_awards.
+RETRY_WAITS = (90, 180, 360)
 
 _BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -48,6 +50,51 @@ _BROWSER_UA = (
 
 class DibbsFetchError(Exception):
     pass
+
+
+class DibbsFetchTransientError(DibbsFetchError):
+    """Worth retrying with a fresh session (consent bounce, truncated download)."""
+
+
+def is_transient(exc: Exception) -> bool:
+    """Network failures, timeouts and HTTP 5xx. Never 4xx or layout errors."""
+    if isinstance(exc, requests.HTTPError):
+        return exc.response is not None and exc.response.status_code >= 500
+    return isinstance(
+        exc,
+        (
+            DibbsFetchTransientError,
+            requests.ConnectionError,
+            requests.Timeout,
+            requests.exceptions.ChunkedEncodingError,
+        ),
+    )
+
+
+def call_with_retries(
+    func: Callable,
+    *,
+    label: str,
+    waits: Sequence[int] = RETRY_WAITS,
+    log: Callable[[str], None] | None = None,
+):
+    """
+    Call ``func()``, retrying transient failures after each wait in ``waits``.
+    ``func`` must open its own session so every attempt starts clean.
+    """
+    log = log or logger.warning
+    for attempt, wait in enumerate(waits, start=2):
+        try:
+            return func()
+        except Exception as exc:
+            if not is_transient(exc):
+                raise
+            log(
+                f"{label}: attempt {attempt}/{len(waits) + 1} in {wait}s after "
+                f"{type(exc).__name__}: {str(exc)[:200]}"
+            )
+            time.sleep(wait)
+    return func()
 
 
 # ---------------------------------------------------------------------------
@@ -80,26 +127,32 @@ def _scrape_rfq_hrefs(session: requests.Session) -> dict[str, dict[str, str]]:
             fname = href_l.rsplit("/", 1)[-1].split("?")[0]
             tag = fname[2:8]
             result.setdefault(tag, {})["ca"] = href
+    if not result:
+        raise DibbsFetchTransientError(
+            f"No download links on RFQDates (landed on {resp.url})."
+        )
     return result
 
 
 def _check_date_sol_count(session: requests.Session, target_date: date) -> int:
+    """
+    Records DIBBS lists for the date. Raises when the count can't be read: the
+    caller stamps 0 as an empty ImportBatch, which skips that date for good.
+    """
     url = (
         "https://www.dibbs.bsm.dla.mil/RFQ/RfqRecs.aspx"
         f"?category=post&TypeSrch=dt&Value={target_date.strftime('%m-%d-%Y')}"
     )
-    try:
-        resp = session.get(url, timeout=DEFAULT_TIMEOUT)
-        resp.raise_for_status()
-        soup = BeautifulSoup(resp.text, "html.parser")
-        el = soup.find("span", id="ctl00_cph1_lblRecCount")
-        if not el:
-            return 0
-        text = el.get_text(strip=True)
-        digits = "".join(filter(str.isdigit, text))
-        return int(digits) if digits else 0
-    except Exception:
-        return 0
+    resp = session.get(url, timeout=DEFAULT_TIMEOUT)
+    resp.raise_for_status()
+    soup = BeautifulSoup(resp.text, "html.parser")
+    el = soup.find("span", id="ctl00_cph1_lblRecCount")
+    digits = "".join(filter(str.isdigit, el.get_text())) if el else ""
+    if not digits:
+        raise DibbsFetchTransientError(
+            f"No record count on RfqRecs for {target_date} (landed on {resp.url})."
+        )
+    return int(digits)
 
 
 def _discover_hrefs(target_date: date) -> tuple[str, str]:
@@ -122,15 +175,12 @@ def _discover_hrefs(target_date: date) -> tuple[str, str]:
 
 
 # ---------------------------------------------------------------------------
-# dibbs2 session bootstrap via requests (shared by fetch_dibbs_archive_files
-# and fetch_ca_zip — keeps Playwright off the warning page entirely)
+# dibbs2 session + streaming download (shared by IN / BQ / CA)
 # ---------------------------------------------------------------------------
 
 def _make_dibbs2_requests_session() -> requests.Session:
     """
-    Accept the dibbs2 DoD warning via requests and return an authenticated
-    session. Used both for cookie injection into Playwright and for direct
-    streaming downloads (ca zip).
+    Accept the dibbs2 DoD warning and return a session ready for downloads.
     """
     s = requests.Session()
     s.headers.update({
@@ -167,79 +217,64 @@ def _make_dibbs2_requests_session() -> requests.Session:
     return s
 
 
-def _make_dibbs2_session() -> list[dict]:
+def _download(
+    session: requests.Session, url: str, dest_path: Path, *, progress: bool = False
+) -> None:
     """
-    Return cookies from an authenticated dibbs2 requests session in
-    Playwright add_cookies() format.
+    Stream one dibbs2 file to disk. Missing files redirect to FileNotFound.aspx
+    and an unaccepted DoD warning comes back as a 200 HTML page, so neither
+    shows up as an HTTP error.
     """
-    s = _make_dibbs2_requests_session()
-    playwright_cookies = []
-    for cookie in s.cookies:
-        playwright_cookies.append({
-            "name": cookie.name,
-            "value": cookie.value,
-            "domain": cookie.domain or ".dibbs2.bsm.dla.mil",
-            "path": cookie.path or "/",
-            "secure": cookie.secure,
-            "httpOnly": True,
-            "sameSite": "Strict",
-        })
-    if not playwright_cookies:
-        raise DibbsFetchError(
-            "dibbs2 consent bootstrap returned no cookies — POST may have failed."
-        )
-    logger.info(
-        "dibbs2 consent bootstrap complete — %d cookie(s): %s",
-        len(playwright_cookies),
-        [c["name"] for c in playwright_cookies],
-    )
-    return playwright_cookies
+    from tqdm import tqdm
 
+    label = dest_path.name
+    with session.get(
+        url, stream=True, timeout=DOWNLOAD_TIMEOUT, allow_redirects=False
+    ) as r:
+        r.raise_for_status()
+        location = r.headers.get("Location", "")
+        if 300 <= r.status_code < 400:
+            if "dodwarning" in location.lower():
+                raise DibbsFetchTransientError(f"{label}: sent back to the DoD warning page.")
+            raise DibbsFetchError(f"{label}: not available on DIBBS (redirected to {location}).")
+        if "html" in r.headers.get("Content-Type", "").lower():
+            raise DibbsFetchTransientError(f"{label}: DIBBS returned a web page, not the file.")
 
-# ---------------------------------------------------------------------------
-# Phase 2: Playwright downloads (IN + BQ)
-# ---------------------------------------------------------------------------
-
-def _fetch_file_via_playwright(context, url: str, dest_path: Path, label: str) -> None:
-    page = context.new_page()
-    try:
-        from playwright.sync_api import Error as PlaywrightError
-        with page.expect_download(timeout=REQUEST_TIMEOUT_MS) as dl_info:
+        expected = 0
+        if not r.headers.get("Content-Encoding"):
             try:
-                page.goto(url, wait_until="commit", timeout=REQUEST_TIMEOUT_MS)
-            except PlaywrightError as e:
-                msg = str(e)
-                if "Download is starting" in msg or "ERR_ABORTED" in msg:
-                    logger.info("%s triggered browser download (navigation aborted)", label)
-                else:
-                    raise
-            try:
-                btn = page.locator("input[type='submit']").first
-                if btn.count() > 0:
-                    logger.info("Interstitial for %s — clicking OK", label)
-                    btn.click()
-            except Exception:
+                expected = int(r.headers.get("Content-Length") or 0)
+            except ValueError:
                 pass
-        download = dl_info.value
-        dest_path.parent.mkdir(parents=True, exist_ok=True)
-        download.save_as(str(dest_path))
-        logger.info(
-            "Saved %s (%d bytes)",
-            label,
-            dest_path.stat().st_size if dest_path.exists() else 0,
-        )
-    finally:
-        try:
-            page.close()
-        except Exception:
-            pass
+        with open(dest_path, "wb") as f, tqdm(
+            total=expected or None,
+            unit="B",
+            unit_scale=True,
+            unit_divisor=1024,
+            desc=label,
+            ncols=80,
+            disable=not progress,
+        ) as bar:
+            for chunk in r.iter_content(chunk_size=256 * 1024):
+                f.write(chunk)
+                bar.update(len(chunk))
 
+    size = dest_path.stat().st_size
+    if size == 0:
+        raise DibbsFetchTransientError(f"{label}: empty download.")
+    if expected and size != expected:
+        raise DibbsFetchTransientError(f"{label}: got {size} of {expected} bytes.")
+    logger.info("Saved %s (%d bytes)", label, size)
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: IN + BQ
+# ---------------------------------------------------------------------------
 
 def fetch_dibbs_archive_files(target_date: date) -> dict:
     """
     Download IN txt + BQ zip for the given calendar date, extract bq/as txt from the zip.
-    Bootstraps dibbs2 via requests (never opens dodwarning in Playwright), then one
-    Playwright browser for the two file downloads.
+    One attempt, no sleeping: safe to call from a web request.
     """
     in_url, zip_url = _discover_hrefs(target_date)
     tag = target_date.strftime("%y%m%d")
@@ -248,48 +283,12 @@ def fetch_dibbs_archive_files(target_date: date) -> dict:
     tmp = Path(tmp_dir)
 
     try:
-        try:
-            from playwright.sync_api import sync_playwright
-        except ImportError:
-            raise DibbsFetchError(
-                "Playwright is required for DIBBS fetch. "
-                "Install with: pip install playwright && playwright install chromium"
-            )
-
-        dibbs2_cookies = _make_dibbs2_session()
-
-        with sync_playwright() as pw:
-            browser = pw.chromium.launch(
-                headless=True,
-                args=[
-                    "--no-sandbox",
-                    "--disable-dev-shm-usage",
-                    "--disable-blink-features=AutomationControlled",
-                    "--disable-infobars",
-                    "--window-size=1920,1080",
-                ],
-            )
-            context = browser.new_context(
-                accept_downloads=True,
-                user_agent=_BROWSER_UA,
-                viewport={"width": 1920, "height": 1080},
-                locale="en-US",
-            )
-            context.add_cookies(dibbs2_cookies)
-            logger.info(
-                "Injected %d dibbs2 cookie(s) into Playwright context",
-                len(dibbs2_cookies),
-            )
-
-            in_name = f"in{tag}.txt"
-            in_path = tmp / in_name
-            _fetch_file_via_playwright(context, in_url, in_path, in_name)
-
-            zip_name = f"bq{tag}.zip"
-            zip_path = tmp / zip_name
-            _fetch_file_via_playwright(context, zip_url, zip_path, zip_name)
-
-            browser.close()
+        in_name = f"in{tag}.txt"
+        in_path = tmp / in_name
+        zip_path = tmp / f"bq{tag}.zip"
+        with _make_dibbs2_requests_session() as session:
+            _download(session, in_url, in_path)
+            _download(session, zip_url, zip_path)
 
         bq_name = as_name = None
         bq_path = as_path = None
@@ -331,13 +330,12 @@ def fetch_dibbs_archive_files(target_date: date) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# CA zip download (requests only — no Playwright)
+# CA zip download
 # ---------------------------------------------------------------------------
 
 def fetch_ca_zip(ca_url: str, tag: str) -> Path:
     """
-    Download ca{tag}.zip to a temp directory via an authenticated requests session.
-    No Playwright involved — one connection, streams directly to disk.
+    Download ca{tag}.zip (can exceed 1 GB) to a temp directory. One attempt.
 
     Returns the local Path to the zip file.
     Caller must delete the parent temp directory when done:
@@ -345,34 +343,11 @@ def fetch_ca_zip(ca_url: str, tag: str) -> Path:
     """
     tmp_dir = Path(tempfile.mkdtemp(prefix=f"dibbs_ca_{tag}_"))
     zip_path = tmp_dir / f"ca{tag}.zip"
-
-    s = _make_dibbs2_requests_session()
-    from tqdm import tqdm
-
-    logger.info("Downloading CA zip: %s -> %s", ca_url, zip_path)
-    with s.get(ca_url, stream=True, timeout=120) as r:
-        r.raise_for_status()
-        cl = r.headers.get("content-length")
-        try:
-            total = int(cl) if cl is not None else 0
-        except (TypeError, ValueError):
-            total = 0
-        with open(zip_path, "wb") as f, tqdm(
-            total=total,
-            unit="B",
-            unit_scale=True,
-            unit_divisor=1024,
-            desc=f"ca{tag}.zip",
-            ncols=80,
-        ) as bar:
-            for chunk in r.iter_content(chunk_size=256 * 1024):
-                if chunk:
-                    f.write(chunk)
-                    bar.update(len(chunk))
-
-    size = zip_path.stat().st_size
-    logger.info("CA zip downloaded: %s (%d bytes)", zip_path.name, size)
-    if size == 0:
-        raise DibbsFetchError(f"CA zip download produced empty file for tag {tag}")
-
+    try:
+        logger.info("Downloading CA zip: %s -> %s", ca_url, zip_path)
+        with _make_dibbs2_requests_session() as session:
+            _download(session, ca_url, zip_path, progress=True)
+    except Exception:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
     return zip_path
