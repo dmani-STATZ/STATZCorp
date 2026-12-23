@@ -270,16 +270,14 @@ class PackGrowthImmutabilityTestCase(TestCase):
             self.assertEqual(attempt_state["art_key"], original_key)
 
             # Correct fill on original art still works.
-            # Find a fillable empty cell on original.
-            filled = {(0, 0)}  # may or may not be correct — use a known # cell
-            r = c = None
-            for rr, row in enumerate(original_grid):
-                for cc, ch in enumerate(row):
-                    if ch == "#":
-                        r, c = rr, cc
-                        break
-                if r is not None:
-                    break
+            # Skip cells the puzzle starts with: which ones depends on the date.
+            prefilled = {tuple(cell) for cell in attempt_state["filled"]}
+            r, c = next(
+                (rr, cc)
+                for rr, row in enumerate(original_grid)
+                for cc, ch in enumerate(row)
+                if ch == "#" and (rr, cc) not in prefilled
+            )
             new_state = self.game.apply_move(
                 wrong_puzzle, attempt_state, {"action": "fill", "row": r, "col": c}
             )
