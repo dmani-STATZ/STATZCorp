@@ -64,7 +64,9 @@ table keyed to the solicitation/line.
 - **Awards portal** (`awards_portal.py`): backup source used only when www.dibbs
   can't be reached. Off unless `AWARDS_PORTAL_URL`, `AWARDS_PORTAL_KEY`
   and `AWARDS_PORTAL_SECRET` are all set; never log the key or secret. Keep every completeness check in `parse_portal_file` / `_download`:
-  that data goes straight into the awards tables. Portal rows have no PDF links.
+  that data goes straight into the awards tables. AW files have 13 columns, or
+  18 with the five links; `awards_file_parser.has_link_columns` decides from the header
+  (never by date) for both the portal and the upload page, and refuses anything else.
 - `AWARDS_SCRAPER_ENGINE=playwright` is a temporary rollback. Remove the
   Playwright awards path (`_scrape_awards_for_date_playwright`,
   `_fetch_available_dates_playwright`, `parse_awards_table`,

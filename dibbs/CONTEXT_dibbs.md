@@ -109,7 +109,7 @@ the old Chromium scraper — rollback only, to be deleted once HTTP has run clea
 www.dibbs is still unreachable after one retry, `scrape_awards` reads finished AW files
 from `{AWARDS_PORTAL_URL}?date=YYYY-MM-DD` (HTTP Basic; `X-Content-SHA256` checked if sent) for the
 last 14 days plus any other non-SUCCESS date. Files made on or before their own date are
-refused. The revisit and competitor extraction are skipped on those runs. `--portal`
+refused, and so is one whose `# Records : N` line doesn't match its rows. The revisit and competitor extraction are skipped on those runs. `--portal`
 forces it (works with `--date`).
 
 **Run lock:** `scrape_awards` holds SQL Server app lock `statz_scrape_awards`

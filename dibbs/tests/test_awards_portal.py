@@ -12,6 +12,11 @@ from dibbs.management.commands import scrape_awards as command
 from dibbs.models import AwardImportBatch
 from dibbs.services import awards_portal as portal
 from dibbs.services.awards_file_importer import _parse_price
+from dibbs.services.awards_file_parser import (
+    LINK_COLUMNS,
+    AwardFileParseError,
+    parse_aw_file,
+)
 from dibbs.services.dibbs_webforms import (
     TRANSIENT_PREFIX,
     DibbsLayoutError,
@@ -48,12 +53,69 @@ def reply(body=GOOD, status=200, sha=None):
     return r
 
 
+HEAD_18 = HEAD + "," + ",".join(LINK_COLUMNS)
+PDF = "https://dibbs2.bsm.dla.mil/Downloads/Awards/21DEC26/X.PDF"
+VIEW = "https://www.dibbs.bsm.dla.mil/Awards/AwdRec.aspx?contract=X&dlv=Y&cnt=1"
+
+
+class LayoutTests(SimpleTestCase):
+    """13 and 18 column files, through both the portal and the upload page."""
+
+    def both(self, body):
+        return (
+            portal.parse_portal_file(body, DAY)[0],
+            parse_aw_file(body, "aw261221.txt"),
+        )
+
+    def test_13_columns(self):
+        row, upload = self.both(GOOD)
+        self.assertNotIn("Pdf_Url", row)
+        self.assertEqual(upload.rows[0].pdf_url, "")
+        self.assertEqual(upload.warnings, [])
+
+    def test_18_columns(self):
+        body = aw_file(ROW.format(n=1) + f",{PDF},,,{PDF},{VIEW}", head=HEAD_18)
+        row, upload = self.both(body)
+        self.assertEqual(row["Pdf_Url"], PDF)
+        self.assertEqual(row["delivery_order_package_view_url"], VIEW)
+        self.assertEqual(upload.rows[0].pdf_url, PDF)
+        self.assertEqual(upload.rows[0].award_basic_number_url, "")
+        self.assertEqual(upload.rows[0].delivery_order_package_view_url, VIEW)
+        self.assertEqual(str(upload.rows[0].total_contract_price), "11383.40")
+
+    def test_link_that_is_not_dibbs_is_left_blank(self):
+        body = aw_file(ROW.format(n=1) + ",javascript:alert(1),/a.PDF,,,", head=HEAD_18)
+        row, upload = self.both(body)
+        self.assertEqual((row["Pdf_Url"], row["award_basic_number_url"]), ("", ""))
+        self.assertEqual(upload.rows[0].pdf_url, "")
+        self.assertEqual(len(upload.warnings), 2)
+
+    def test_other_layouts_are_refused(self):
+        links = f",{PDF},,,,"
+        for body in (
+            aw_file(ROW.format(n=1) + links, head=HEAD_18.replace("Pdf_Url", "PDF_Link")),
+            aw_file(ROW.format(n=1) + f",{PDF}", head=HEAD + ",Pdf_Url"),
+            aw_file(ROW.format(n=1), head=HEAD_18),
+        ):
+            with self.subTest(body=body[-60:]):
+                with self.assertRaises(DibbsLayoutError):
+                    portal.parse_portal_file(body, DAY)
+                with self.assertRaises(AwardFileParseError):
+                    parse_aw_file(body, "aw261221.txt")
+
+
 class ParseTests(SimpleTestCase):
     def test_reads_rows(self):
         rows = portal.parse_portal_file(GOOD, DAY)
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0]["Nomenclature"], 'BOX 20"X4"')
         self.assertEqual(str(_parse_price(rows[0]["Total_Contract_Price"])), "11383.40")
+
+    def test_record_count_must_match_when_given(self):
+        body = GOOD.replace(b"#\n", b"# Records : 2\n#\n", 1)
+        self.assertEqual(len(portal.parse_portal_file(body, DAY)), 2)
+        with self.assertRaisesMessage(DibbsLayoutError, "has 2 of 3 awards"):
+            portal.parse_portal_file(body.replace(b"Records : 2", b"Records : 3"), DAY)
 
     def test_day_with_no_awards(self):
         self.assertEqual(portal.parse_portal_file(aw_file(), DAY), [])

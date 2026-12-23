@@ -5,6 +5,18 @@ import csv
 import io
 import re
 
+# AW files come in two layouts, told apart by the header: 13 columns, or the same 13
+# plus these five links (18). Header name -> AwardRow field.
+BASE_COLUMN_COUNT = 13
+LINK_COLUMNS = {
+    "Pdf_Url": "pdf_url",
+    "award_basic_number_url": "award_basic_number_url",
+    "award_basic_package_view_url": "award_basic_package_view_url",
+    "delivery_order_number_url": "delivery_order_number_url",
+    "delivery_order_package_view_url": "delivery_order_package_view_url",
+}
+_DIBBS_LINK_RE = re.compile(r"https?://[a-z0-9.-]+\.dla\.mil/\S*", re.I)
+
 
 @dataclass
 class AwardRow:
@@ -39,6 +51,26 @@ class AwardFileParseError(Exception):
     """Raised for fatal parse errors that prevent import (bad filename, no data rows, etc.)."""
 
     pass
+
+
+def has_link_columns(header: list[str]) -> bool:
+    """True for the 18-column layout, False for 13. Raises for anything in between."""
+    names = [name.strip() for name in header]
+    extra = names[BASE_COLUMN_COUNT:]
+    if not extra:
+        return False
+    if len(extra) != len(LINK_COLUMNS) or set(extra) != set(LINK_COLUMNS):
+        raise AwardFileParseError(
+            f"Unexpected columns after the first {BASE_COLUMN_COUNT}: {', '.join(extra)}. "
+            f"Expected none, or exactly: {', '.join(LINK_COLUMNS)}."
+        )
+    return True
+
+
+def clean_link(raw: str | None) -> str:
+    """The link if it is a full DIBBS address, otherwise blank."""
+    link = (raw or "").strip()
+    return link if _DIBBS_LINK_RE.fullmatch(link) else ""
 
 
 def _clean_price(raw: str) -> Decimal | None:
@@ -109,7 +141,11 @@ def parse_aw_file(file_bytes: bytes, filename: str) -> AwardFileParseResult:
             "No data rows found in file after removing comment lines."
         )
 
+    link_names: list[str] = []
     if data_lines[0].strip().startswith("Row_Num"):
+        header = data_lines[0].strip().split(",")
+        if has_link_columns(header):
+            link_names = [name.strip() for name in header[BASE_COLUMN_COUNT:]]
         data_lines = data_lines[1:]
 
     if not data_lines:
@@ -124,6 +160,11 @@ def parse_aw_file(file_bytes: bytes, filename: str) -> AwardFileParseResult:
         io.StringIO("\n".join(data_lines)), quoting=csv.QUOTE_NONE, escapechar="\\"
     )
     for line_num, cols in enumerate(reader, start=1):
+        if link_names and len(cols) != BASE_COLUMN_COUNT + len(link_names):
+            raise AwardFileParseError(
+                f"Row {line_num} has {len(cols)} columns; the header has "
+                f"{BASE_COLUMN_COUNT + len(link_names)}."
+            )
         while len(cols) < 13:
             cols.append("")
 
@@ -139,6 +180,12 @@ def parse_aw_file(file_bytes: bytes, filename: str) -> AwardFileParseResult:
                 f"Row {line_num}: could not parse price '{price_raw}' — stored as null."
             )
 
+        links = {}
+        for name, value in zip(link_names, cols[BASE_COLUMN_COUNT:]):
+            links[LINK_COLUMNS[name]] = clean_link(value)
+            if value.strip() and not links[LINK_COLUMNS[name]]:
+                warnings.append(f"Row {line_num}: {name} is not a DIBBS link; left blank.")
+
         rows.append(
             AwardRow(
                 award_basic_number=award_basic_number,
@@ -153,6 +200,7 @@ def parse_aw_file(file_bytes: bytes, filename: str) -> AwardFileParseResult:
                 nomenclature=cols[10].strip().strip('"') or None,
                 purchase_request=cols[11].strip() or None,
                 dibbs_solicitation_number=cols[12].strip() or None,
+                **links,
             )
         )
 

@@ -24,6 +24,12 @@ from typing import Any
 
 import requests
 
+from dibbs.services.awards_file_parser import (
+    LINK_COLUMNS,
+    AwardFileParseError,
+    clean_link,
+    has_link_columns,
+)
 from dibbs.services.dibbs_awards_scraper import COLUMNS
 from dibbs.services.dibbs_webforms import (
     DibbsLayoutError,
@@ -74,7 +80,20 @@ def parse_portal_file(body: bytes, day: date) -> list[dict[str, str]]:
     if missing:
         raise DibbsLayoutError(f"AW file for {day} is missing column(s): {', '.join(missing)}.")
 
+    try:
+        with_links = has_link_columns(reader.fieldnames)
+    except AwardFileParseError as exc:
+        raise DibbsLayoutError(f"AW file for {day}: {exc}") from exc
+
     rows = list(reader)
+    # Rows are saved page by page, so a cut-off file still looks tidy. Only the count
+    # DIBBS reported ("# Records : N") gives it away.
+    for ln in lines:
+        records = re.match(r"#\s*Records\s*:\s*(\d+)", ln)
+        if records and int(records.group(1)) != len(rows):
+            raise DibbsLayoutError(
+                f"AW file for {day} has {len(rows)} of {records.group(1)} awards."
+            )
     for number, row in enumerate(rows, start=1):
         if None in row or None in row.values():
             raise DibbsLayoutError(f"AW file for {day}: wrong number of columns on row {number}.")
@@ -84,6 +103,8 @@ def parse_portal_file(body: bytes, day: date) -> list[dict[str, str]]:
             raise DibbsLayoutError(
                 f"AW file for {day}: row {number} was posted {row['Posted_Date']}."
             )
+        if with_links:
+            row.update({name: clean_link(row[name]) for name in LINK_COLUMNS})
     return rows
 
 
@@ -146,7 +167,11 @@ def portal_awards_for_date(
         result["error"] = str(exc)
         return result
     if activity_log:
-        activity_log(f"Awards portal: {len(rows)} row(s) for {award_date}.")
+        linked = sum(bool(row.get("Pdf_Url")) for row in rows)
+        layout = f"18 columns, {linked} with a PDF link" if (
+            rows and "Pdf_Url" in rows[0]
+        ) else "13 columns, no links"
+        activity_log(f"Awards portal: {len(rows)} row(s) for {award_date} ({layout}).")
     if rows:
         on_page_complete(rows, 1, 1)
     result.update(
